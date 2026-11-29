@@ -300,6 +300,81 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
 
         <div class="section-heading">
+            <span>Feature 46: OTT-Style Upload Notifications &amp; Unique 16:9 Landscape Posters</span>
+        </div>
+        <div class="tg-preview-grid" data-testid="feature46-ott-preview">
+            <!-- Feature 46 Movie OTT Card -->
+            <div class="tg-chat-card" data-testid="f46-movie-card">
+                <div class="tg-chat-header">
+                    <span>Movie Upload Notification (16:9 Landscape Poster)</span>
+                    <span>Lootere/utils/notification_engine.py</span>
+                </div>
+                <div style="width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: linear-gradient(135deg, #1e293b 0%, #0f172a 55%, #1d4ed8 100%); display: flex; flex-direction: column; justify-content: flex-end; padding: 14px; border: 1px solid rgba(255,255,255,0.08); position: relative; overflow: hidden;">
+                    <div style="position: absolute; top: 10px; right: 10px; background: rgba(15, 23, 42, 0.85); color: #60a5fa; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; border: 1px solid rgba(96, 165, 250, 0.3);">16:9 IMDb STILL FRAME</div>
+                    <div style="font-size: 16px; font-weight: 800; color: #ffffff; letter-spacing: 0.4px;">JAWAN [2023]</div>
+                    <div style="font-size: 11px; color: #cbd5e1;">Unique Title-Verified Landscape Backdrop &bull; tt15354916</div>
+                </div>
+                <div class="tg-msg-bubble">
+                    <b>New File Added</b><br><br>
+                    🍿 <b>TITLE:</b> Jawan [2023]<br>
+                    ⭐ <b>RATING:</b> 7.0 / 10<br>
+                    🎭 <b>GENRES:</b> Action, Thriller<br>
+                    💿 <b>RUNTIME:</b> 2h 49m<br>
+                    🗣 <b>LANGUAGE:</b> Hindi, Tamil, Telugu<br>
+                    🎬 <b>DIRECTOR:</b> Atlee<br>
+                    👥 <b>CAST:</b> Shah Rukh Khan, Nayanthara, Vijay Sethupathi<br>
+                    ✨ <b>QUALITY:</b> 2160p, 1080p, 720p<br><br>
+                    <b>DESCRIPTION</b>
+                    <blockquote style="margin-top: 4px; padding: 6px 10px; border-left: 3px solid #3b82f6; background: rgba(59, 130, 246, 0.1); border-radius: 4px; color: #d1d5db;">A prison warden recruits inmates to commit outrageous crimes that shed light on corruption and injustice.</blockquote>
+                </div>
+                <div class="tg-kb">
+                    <div class="tg-kb-row">
+                        <button type="button" class="tg-btn tg-btn-primary">GET FILE</button>
+                    </div>
+                    <div class="tg-kb-row">
+                        <button type="button" class="tg-btn tg-btn-danger">UPDATE CHANNEL (t.me/rkmovieszip)</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Feature 46 Series OTT Card -->
+            <div class="tg-chat-card" data-testid="f46-series-card">
+                <div class="tg-chat-header">
+                    <span>Series Upload Notification (Episode Tracker)</span>
+                    <span>Lootere/utils/notification_engine.py</span>
+                </div>
+                <div style="width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: linear-gradient(135deg, #1e1b4b 0%, #0f172a 55%, #065f46 100%); display: flex; flex-direction: column; justify-content: flex-end; padding: 14px; border: 1px solid rgba(255,255,255,0.08); position: relative; overflow: hidden;">
+                    <div style="position: absolute; top: 10px; right: 10px; background: rgba(15, 23, 42, 0.85); color: #34d399; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; border: 1px solid rgba(52, 211, 153, 0.3);">16:9 SERIES BACKDROP</div>
+                    <div style="font-size: 16px; font-weight: 800; color: #ffffff; letter-spacing: 0.4px;">FARZI [2023] &bull; SEASON 01</div>
+                    <div style="font-size: 11px; color: #cbd5e1;">Live Batch Aggregation &amp; In-Place Episode Edits</div>
+                </div>
+                <div class="tg-msg-bubble">
+                    <b>New Series Episodes Added</b><br><br>
+                    📺 <b>TITLE:</b> Farzi [2023]<br>
+                    ⭐ <b>RATING:</b> 8.4 / 10<br>
+                    🎭 <b>GENRES:</b> Crime, Drama, Thriller<br>
+                    🗣 <b>LANGUAGE:</b> Hindi, English<br>
+                    ✨ <b>QUALITY:</b> 1080p, 720p<br><br>
+                    <b>EPISODE TRACKER</b><br>
+                    Season 01<br>
+                    - Episode 01<br>
+                    - Episode 02<br>
+                    - Episode 03<br><br>
+                    <b>DESCRIPTION</b>
+                    <blockquote style="margin-top: 4px; padding: 6px 10px; border-left: 3px solid #34d399; background: rgba(52, 211, 153, 0.1); border-radius: 4px; color: #d1d5db;">An artist who gets pulled into the murky high stakes of a con job and a fiery task force officer on the mission to rid the country of his menaces.</blockquote>
+                </div>
+                <div class="tg-kb">
+                    <div class="tg-kb-row">
+                        <button type="button" class="tg-btn tg-btn-primary">GET FILE</button>
+                    </div>
+                    <div class="tg-kb-row">
+                        <button type="button" class="tg-btn tg-btn-danger">UPDATE CHANNEL (t.me/rkmovieszip)</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="section-heading">
             <span>Global Inline Keyboard Colour Preview (Official Telegram Bot API Styles)</span>
         </div>
         <div class="legend-bar">
@@ -479,6 +554,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         <div class="grid">
             <div class="card">
                 <div class="card-header">
+                    <span class="card-title">Feature 46: OTT Notifications</span>
+                    <span class="card-tag">UPDATED</span>
+                </div>
+                <p class="card-desc">
+                    Full OTT-style movie &amp; series cards with 16:9 IMDb landscape stills, director/cast credits, season-wise Episode Tracker, strict title-verified poster isolation, and vertical <code>GET FILE</code> + <code>UPDATE CHANNEL</code> buttons.
+                </p>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
                     <span class="card-title">Feature 1: Global Button Colours</span>
                     <span class="card-tag">GLOBAL</span>
                 </div>
@@ -561,6 +646,7 @@ class BotDashboardHandler(BaseHTTPRequestHandler):
                     "feature6_desi_flirty_personality": "active",
                     "feature44_button_typography": "active",
                     "feature45_watch_ad_unlock": "active",
+                    "feature46_ott_auto_notifications": "active",
                 }
             }
             self.wfile.write(json.dumps(resp).encode("utf-8"))

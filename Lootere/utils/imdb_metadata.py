@@ -71,8 +71,25 @@ query Feature46Title($id: ID!) {
     plot { plotText { plainText } }
     runtime { seconds }
     spokenLanguages { spokenLanguages { text } }
-    primaryImage { url }
-    backdrops { backdrops { url aspectRatio } }
+    primaryImage { url width height }
+    images(first: 25) {
+      edges {
+        node {
+          url
+          width
+          height
+          type
+        }
+      }
+    }
+    principalCredits {
+      category { id text }
+      credits {
+        name {
+          nameText { text }
+        }
+      }
+    }
     titleType { id text }
   }
 }
@@ -284,6 +301,112 @@ def _format_rating(value: Any) -> str:
     return f"{rating:.1f}"
 
 
+def _select_landscape_backdrop(node: Dict[str, Any]) -> Tuple[str, str]:
+    """Return ``(landscape_url, fallback_primary_url)`` from a GraphQL Title node.
+
+    Prefers genuine landscape images (aspect ratio >= 1.45, ideally ~1.78 / 16:9)
+    from ``images.edges`` (preferring ``still_frame`` / ``publicity`` over event photos)
+    or legacy ``backdrops.backdrops``. Never stretches a portrait poster.
+    """
+    candidates: List[Tuple[int, float, str]] = []
+
+    # 1. Explicit backdrops structure (if present in test fixtures or provider response)
+    backdrops = (node.get("backdrops") or {}).get("backdrops") or []
+    for bd in backdrops:
+        if not isinstance(bd, dict):
+            continue
+        url = _clean(bd.get("url"))
+        if not url.startswith(("http://", "https://")):
+            continue
+        ar = bd.get("aspectRatio")
+        width = bd.get("width")
+        height = bd.get("height")
+        ratio = 0.0
+        try:
+            if ar is not None:
+                ratio = float(ar)
+            elif width and height and float(height) > 0:
+                ratio = float(width) / float(height)
+        except (TypeError, ValueError):
+            ratio = 0.0
+        if ratio >= 1.45:
+            candidates.append((0, abs(ratio - (16.0 / 9.0)), url))
+
+    # 2. Standard IMDb GraphQL images connection
+    edges = ((node.get("images") or {}).get("edges")) or []
+    for edge in edges:
+        if not isinstance(edge, dict):
+            continue
+        img = edge.get("node") if isinstance(edge.get("node"), dict) else edge
+        url = _clean(img.get("url"))
+        if not url.startswith(("http://", "https://")):
+            continue
+        try:
+            width = float(img.get("width") or 0)
+            height = float(img.get("height") or 0)
+        except (TypeError, ValueError):
+            width, height = 0.0, 0.0
+        if width <= 0 or height <= 0:
+            continue
+        ratio = width / height
+        if ratio < 1.45:
+            continue
+        img_type = _clean(img.get("type")).lower()
+        # Rank still_frame and publicity first, then other landscape images
+        type_priority = 0 if img_type in {"still_frame", "publicity", "backdrop", ""} else 1
+        candidates.append((type_priority, abs(ratio - (16.0 / 9.0)), url))
+
+    primary = node.get("primaryImage") or {}
+    primary_url = _clean(primary.get("url"))
+    if not primary_url.startswith(("http://", "https://")):
+        primary_url = ""
+    else:
+        try:
+            p_w = float(primary.get("width") or 0)
+            p_h = float(primary.get("height") or 0)
+            if p_w > 0 and p_h > 0 and (p_w / p_h) >= 1.45:
+                candidates.append((0, abs((p_w / p_h) - (16.0 / 9.0)), primary_url))
+        except (TypeError, ValueError):
+            pass
+
+    if candidates:
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        return candidates[0][2], primary_url
+    return "", primary_url
+
+
+def _extract_credits(node: Dict[str, Any]) -> Tuple[str, str]:
+    """Extract ``(director, cast)`` from IMDb GraphQL ``principalCredits``."""
+    directors: List[str] = []
+    cast: List[str] = []
+
+    for group in node.get("principalCredits") or []:
+        if not isinstance(group, dict):
+            continue
+        cat = group.get("category") or {}
+        cat_id = _clean(cat.get("id") or cat.get("text")).lower()
+        names: List[str] = []
+        for credit in group.get("credits") or []:
+            if not isinstance(credit, dict):
+                continue
+            person = credit.get("name") or {}
+            name_text = _clean((person.get("nameText") or {}).get("text") or person.get("text"))
+            if name_text and name_text not in names:
+                names.append(name_text)
+        if "director" in cat_id or "creator" in cat_id:
+            for n in names:
+                if n not in directors:
+                    directors.append(n)
+        elif cat_id in {"cast", "actor", "actress", "stars", "star"}:
+            for n in names:
+                if n not in cast:
+                    cast.append(n)
+
+    director_str = ", ".join(directors[:2])
+    cast_str = ", ".join(cast[:4])
+    return director_str, cast_str
+
+
 def metadata_from_node(node: Dict[str, Any]) -> Dict[str, Any]:
     """Convert an IMDb GraphQL ``title`` node into the notification shape."""
     if not isinstance(node, dict):
@@ -306,26 +429,11 @@ def metadata_from_node(node: Dict[str, Any]) -> Dict[str, Any]:
         )
         if _clean(language.get("text"))
     )
-    # Prefer landscape/backdrop image (16:9 ~ 1.78) for notifications.
-    # Fallback to primaryImage (portrait) if no suitable backdrop exists.
-    poster = ""
-    backdrops = (node.get("backdrops") or {}).get("backdrops") or []
-    landscape_urls = []
-    for bd in backdrops:
-        url = _clean(bd.get("url"))
-        ar = bd.get("aspectRatio")
-        if url and url.startswith(("http://", "https://")):
-            try:
-                if ar is not None and float(ar) >= 1.5:
-                    landscape_urls.append(url)
-            except (TypeError, ValueError):
-                pass
-    if landscape_urls:
-        poster = landscape_urls[0]
-    else:
-        poster = _clean((node.get("primaryImage") or {}).get("url"))
+    landscape_url, primary_url = _select_landscape_backdrop(node)
+    poster = landscape_url or primary_url
     if poster and not poster.startswith(("http://", "https://")):
         poster = ""
+    director, cast = _extract_credits(node)
     runtime = _format_runtime((node.get("runtime") or {}).get("seconds"))
     title_type = node.get("titleType") or {}
     kind = _clean(title_type.get("id")) or _clean(title_type.get("text"))
@@ -339,9 +447,12 @@ def metadata_from_node(node: Dict[str, Any]) -> Dict[str, Any]:
         ("genres", genres),
         ("plot", plot[:600]),
         ("poster", poster),
+        ("backdrop", landscape_url),
         ("imdb_id", imdb_id),
         ("languages", languages),
         ("runtime", runtime),
+        ("director", director),
+        ("cast", cast),
         ("kind", kind),
     ):
         if value:

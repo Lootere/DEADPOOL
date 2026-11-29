@@ -52,35 +52,70 @@ DIGESTS_COLLECTION = "weekly_digest_history"
 AUDIT_COLLECTION = "notification_audit_log"
 MOVIE_QUALITY_BATCHES_COLLECTION = "movie_quality_batches"
 
-# Style 7 "OTT Dark Cinematic" - a cinematic movie card built only from
-# Telegram-native entities (bold, italic, underline, blockquote, spoiler).
-# Telegram has no colour support, so the "dark OTT" look comes from heavy
-# dividers, underlined section labels and a blockquoted story.
+# Premium OTT-style movie notification layout (matches reference design).
 DEFAULT_MOVIE_TEMPLATE = (
-    "<b>🔥 NEW MOVIE DROP</b>\n"
-    "<b>━━━━━━━━━━━━━━━━━━</b>\n\n"
-    "<b>🎬 {title_line}</b>\n\n"
-    "{rating_line}{imdb_line}"
-    "{genre_block}{language_block}{quality_block}"
-    "{runtime_block}{certification_block}"
-    "{story_block}{spoiler_block}"
-    "<b>━━━━━━━━━━━━━━━━━━</b>\n"
-    "<i>POWERED BY RKMOVIESZIP</i>"
+    "<b>New File Added</b>\n\n"
+    "🍿 <b>TITLE:</b> {title_line}\n"
+    "{rating_line}"
+    "{genre_block}"
+    "{runtime_block}"
+    "{language_block}"
+    "{director_block}"
+    "{cast_block}"
+    "{quality_block}"
+    "{story_block}"
 )
 
-# Style 8 "Live Episode Tracker" - a running episode board with an underlined
-# season tracker, a one-line episode strip and a blockquoted live-update note.
+# Premium OTT-style series notification layout with season-wise Episode Tracker.
 DEFAULT_SERIES_TEMPLATE = (
-    "<b>🚀 NEW SERIES DROP</b>\n"
-    "<b>━━━━━━━━━━━━━━━━━━</b>\n\n"
-    "<b>🎬 {title_line}</b>\n\n"
-    "{rating_line}{imdb_line}"
-    "{genre_block}{language_block}{quality_block}{runtime_block}"
+    "<b>New Series Episodes Added</b>\n\n"
+    "📺 <b>TITLE:</b> {title_line}\n"
+    "{rating_line}"
+    "{genre_block}"
+    "{language_block}"
+    "{quality_block}"
     "{tracker_block}"
     "{story_block}"
-    "<b>━━━━━━━━━━━━━━━━━━</b>\n"
-    "<i>POWERED BY RKMOVIESZIP</i>"
 )
+
+LEGACY_MOVIE_TEMPLATES = {
+    (
+        "<b>🔥 NEW MOVIE DROP</b>\n"
+        "<b>━━━━━━━━━━━━━━━━━━</b>\n\n"
+        "<b>🎬 {title_line}</b>\n\n"
+        "{rating_line}{imdb_line}"
+        "{genre_block}{language_block}{quality_block}"
+        "{runtime_block}{certification_block}"
+        "{story_block}{spoiler_block}"
+        "<b>━━━━━━━━━━━━━━━━━━</b>\n"
+        "<i>POWERED BY RKMOVIESZIP</i>"
+    ),
+    (
+        "<b>🎬 NEW MOVIE ADDED</b>\n\n"
+        "<b>{title_line}</b>\n"
+        "{rating_line}{genre_line}{language_line}{quality_line}{description_line}"
+    ),
+}
+
+LEGACY_SERIES_TEMPLATES = {
+    (
+        "<b>🚀 NEW SERIES DROP</b>\n"
+        "<b>━━━━━━━━━━━━━━━━━━</b>\n\n"
+        "<b>🎬 {title_line}</b>\n\n"
+        "{rating_line}{imdb_line}"
+        "{genre_block}{language_block}{quality_block}{runtime_block}"
+        "{tracker_block}"
+        "{story_block}"
+        "<b>━━━━━━━━━━━━━━━━━━</b>\n"
+        "<i>POWERED BY RKMOVIESZIP</i>"
+    ),
+    (
+        "<b>📺 NEW SERIES EPISODES ADDED</b>\n\n"
+        "<b>{title_line}</b>\n"
+        "{rating_line}{genre_line}{language_line}{quality_line}{description_line}"
+        "{new_episodes_block}\n<b>Total New Episodes: {episode_count}</b>"
+    ),
+}
 
 DEFAULT_DIGEST_TEMPLATE = (
     "<b>🔥 RKMOVIESZIP WEEKLY UPLOAD REPORT</b>\n"
@@ -235,7 +270,20 @@ def normalize_button_text(value: Any, default: str = "GET NOW") -> str:
     return text[:64]
 
 
-def _resolve_button_url(settings: Dict[str, Any], kind: str, bot=None) -> str:
+def _build_getfile_slug(title: Any) -> str:
+    cleaned = clean_metadata_value(title)
+    if not cleaned:
+        return ""
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", cleaned).strip("-").lower()
+    return slug[:48].strip("-")
+
+
+def _resolve_button_url(
+    settings: Dict[str, Any],
+    kind: str,
+    bot=None,
+    title: str = "",
+) -> str:
     candidates = []
     if kind == "movie":
         candidates.append(settings.get("movie_button_url"))
@@ -255,7 +303,11 @@ def _resolve_button_url(settings: Dict[str, Any], kind: str, bot=None) -> str:
         except Exception:
             username = ""
     if username:
-        return f"https://t.me/{str(username).lstrip('@')}"
+        clean_user = str(username).lstrip("@")
+        slug = _build_getfile_slug(title)
+        if slug and kind in {"movie", "series"}:
+            return f"https://t.me/{clean_user}?start=getfile-{slug}"
+        return f"https://t.me/{clean_user}"
     return ""
 
 
@@ -297,6 +349,9 @@ def clean_metadata_value(value: Any) -> str:
     text = html.unescape(str(value)).strip()
     text = re.sub(r"<[^>]+>", " ", text)
     text = " ".join(text.split())
+    # Collapse repeated commas or trailing/leading punctuation artifacts
+    text = re.sub(r"(?:\s*,\s*)+", ", ", text)
+    text = text.strip(" ,;|•")
     if text.lower() in {"none", "null", "n/a", "na", "nan", "-", ""}:
         return ""
     return text
@@ -346,10 +401,11 @@ def logical_series_id(event: Dict[str, Any]) -> str:
 
 
 def _file_stem(file_name: str) -> str:
-    name = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", str(file_name or ""))
-    name = re.sub(r"[_\.+]+", " ", name)
-    name = _TECHNICAL_CLEAN_RE.sub(" ", name)
-    return " ".join(name.split()).strip(" -_.:|[](){}") or str(file_name or "Media File")
+    from Lootere.utils.smart_search_engine import clean_promotional_filename
+
+    cleaned = clean_promotional_filename(str(file_name or ""))
+    cleaned = _TECHNICAL_CLEAN_RE.sub(" ", cleaned)
+    return " ".join(cleaned.split()).strip(" -_.:|[](){}") or str(file_name or "Media File")
 
 
 def build_event_id(source_db: str, media: Any) -> str:
@@ -400,6 +456,9 @@ def episode_sort_key(code: Any) -> Tuple[int, int, str]:
     match = re.search(r"S(\d+)\s*E(\d+)", str(code or ""), re.IGNORECASE)
     if match:
         return int(match.group(1)), int(match.group(2)), str(code)
+    match_ep = re.search(r"E(\d+)", str(code or ""), re.IGNORECASE)
+    if match_ep:
+        return 1, int(match_ep.group(1)), str(code)
     return 999, 999, str(code)
 
 
@@ -521,29 +580,37 @@ def normalize_metadata(metadata: Any) -> Dict[str, Any]:
         "genres",
         "plot",
         "poster",
+        "backdrop",
         "imdb_id",
         "languages",
         "runtime",
+        "director",
+        "cast",
         "certificates",
         "kind",
     ):
         value = clean_metadata_value(metadata.get(key))
         if value:
             normalized[key] = value
-    poster = normalized.get("poster", "")
-    if poster and not poster.lower().startswith(("http://", "https://")):
-        normalized.pop("poster", None)
+    for url_key in ("poster", "backdrop"):
+        url_val = normalized.get(url_key, "")
+        if url_val and not url_val.lower().startswith(("http://", "https://")):
+            normalized.pop(url_key, None)
+    if normalized.get("backdrop"):
+        normalized["poster"] = normalized["backdrop"]
     return normalized
 
 
 def metadata_cache_key(event: Dict[str, Any]) -> str:
-    return "|".join(
-        [
-            str(event.get("category") or ""),
-            series_key(event.get("title")),
-            str(event.get("year") or ""),
-        ]
-    )
+    parts = [
+        str(event.get("category") or ""),
+        series_key(event.get("title")),
+        str(event.get("year") or ""),
+    ]
+    imdb_id = clean_metadata_value(event.get("imdb_id"))
+    if imdb_id:
+        parts.append(imdb_id)
+    return "|".join(parts)
 
 
 async def _lookup_cinemagoer(
@@ -604,13 +671,10 @@ async def _lookup_public_imdb(
 async def _poster_from_search_provider(
     event: Dict[str, Any], settings: Dict[str, Any]
 ) -> str:
-    """Reuse the provider that already powers search-result posters.
+    """Reuse the provider that already powers search-result posters, ONLY when verified.
 
-    Search results call ``utils.get_poster`` (Cinemagoer) and use its
-    ``poster`` field directly.  The IMDb GraphQL metadata used by
-    notifications does not always include ``primaryImage``, so this is a
-    poster-only fallback for the exact same provider.  Never raises and is
-    bounded by ``imdb_timeout``.
+    Never returns a poster unless the returned metadata strictly matches the
+    uploaded event's title, year, and category.
     """
     title = clean_metadata_value(event.get("title"))
     if not title:
@@ -629,7 +693,15 @@ async def _poster_from_search_provider(
         return ""
     if not isinstance(raw, dict):
         return ""
-    poster = clean_metadata_value(raw.get("poster"))
+    normalized_raw = normalize_metadata(raw)
+    if not _metadata_matches(event, normalized_raw):
+        logger.info(
+            "Poster search fallback rejected for %r: title/year mismatch (%r)",
+            title,
+            normalized_raw.get("title"),
+        )
+        return ""
+    poster = clean_metadata_value(normalized_raw.get("poster"))
     if poster and poster.lower().startswith(("http://", "https://")):
         return poster
     return ""
@@ -656,14 +728,14 @@ async def resolve_metadata(event: Dict[str, Any], settings: Dict[str, Any]) -> D
             )
             if cached is not None:
                 cached_metadata = normalize_metadata(cached.get("metadata"))
-                if cached_metadata:
+                if cached_metadata and (
+                    cached.get("overridden") or _metadata_matches(event, cached_metadata)
+                ):
                     event["metadata_source"] = cached.get("source") or "cache"
                     return cached_metadata
                 if cached.get("last_error"):
                     event["metadata_error"] = cached["last_error"]
                     return {}
-                # Legacy failure entry written before failure reasons existed:
-                # ignore it so the improved provider gets a fresh attempt.
         except Exception:
             logger.debug("Metadata cache read failed", exc_info=True)
 
@@ -800,12 +872,17 @@ def _join_bullets(value: Any) -> str:
     return " • ".join(_split_terms(value))
 
 
+def _join_commas(value: Any) -> str:
+    """Render terms as ``A, B, C`` with duplicates and empties removed."""
+    return ", ".join(_split_terms(value))
+
+
 def _language_display(event: Dict[str, Any], metadata: Dict[str, Any]) -> str:
-    """All known languages as ``A • B``; provider languages win over filename."""
-    metadata_languages = _join_bullets(metadata.get("languages"))
+    """All known languages as ``A, B``; provider languages win over filename."""
+    metadata_languages = _join_commas(metadata.get("languages"))
     if metadata_languages:
         return metadata_languages
-    return _join_bullets(event.get("language"))
+    return _join_commas(event.get("language"))
 
 
 def _label_block(label: str, value: str, quote: bool = False) -> str:
@@ -821,6 +898,14 @@ def _label_block(label: str, value: str, quote: bool = False) -> str:
     return f"<u>{label}</u>\n{body}\n\n"
 
 
+def _field_line(emoji: str, label: str, value: str) -> str:
+    """Single-line OTT metadata field (e.g. ``🎭 <b>GENRES:</b> Action, Thriller\\n``)."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return f"{emoji} <b>{label}:</b> {text}\n"
+
+
 def episode_display_label(code: Any) -> str:
     """Compact episode label for the tracker strip (``E01 S01`` -> ``E01``)."""
     text = clean_metadata_value(code)
@@ -829,6 +914,18 @@ def episode_display_label(code: Any) -> str:
     match = re.search(r"E\s*(\d{1,4})", text, re.IGNORECASE)
     if match:
         return f"E{int(match.group(1)):02d}"
+    return text
+
+
+def episode_tracker_label(code: Any) -> str:
+    """Readable episode label for the Episode Tracker (``E01 S01`` -> ``Episode 01``)."""
+    text = clean_metadata_value(code)
+    if not text:
+        return ""
+    match = re.search(r"E\s*(\d{1,4})", text, re.IGNORECASE)
+    if match:
+        num = int(match.group(1))
+        return f"Episode {num:02d} (E{num:02d})"
     return text
 
 
@@ -855,9 +952,10 @@ def build_movie_caption(
     rating = clean_metadata_value(metadata.get("rating"))
     imdb_id = clean_metadata_value(metadata.get("imdb_id"))
     genre = clean_metadata_value(metadata.get("genres"))
-    language = _pick_language(event, metadata)
     quality = _merge_qualities(event, all_events) or clean_metadata_value(event.get("quality"))
     runtime = clean_metadata_value(metadata.get("runtime"))
+    director = clean_metadata_value(metadata.get("director"))
+    cast = clean_metadata_value(metadata.get("cast"))
     certification = clean_metadata_value(metadata.get("certificates"))
     description = _truncate_text(
         clean_metadata_value(metadata.get("plot")), description_limit(settings)
@@ -872,10 +970,12 @@ def build_movie_caption(
         )
     )
 
-    title_line = escape_text(title) + (f" ({escape_text(year)})" if year else "")
-    genre_text = _join_bullets(genre)
+    title_line = escape_text(title) + (f" [{escape_text(year)}]" if year else "")
+    genre_text = _join_commas(genre)
     language_text = _language_display(event, metadata)
-    quality_text = _join_bullets(quality)
+    quality_text = _join_commas(quality)
+    director_text = _join_commas(director)
+    cast_text = _join_commas(cast)
     spoiler = _truncate_text(clean_metadata_value(metadata.get("spoiler")), 400)
     values = {
         "title": escape_text(title),
@@ -887,48 +987,60 @@ def build_movie_caption(
         "language": escape_text(language_text),
         "quality": escape_text(quality_text),
         "runtime": escape_text(runtime),
+        "director": escape_text(director_text),
+        "cast": escape_text(cast_text),
         "certification": escape_text(certification),
         "description": escape_text(description),
         "size": clean_metadata_value(event.get("file_size")),
         "version_count": str(version_count),
-        "rating_line": f"⭐ <b>IMDb: {escape_text(rating)}/10</b>\n\n" if rating else "",
-        "imdb_line": f"🆔 IMDb: {escape_text(imdb_id)}\n\n" if imdb_id else "",
-        # Telegram-native styled blocks (empty when the field is unavailable).
-        "genre_block": _label_block("🎭 GENRE", escape_text(genre_text)),
-        "language_block": _label_block("🌍 LANGUAGE", escape_text(language_text)),
-        "quality_block": _label_block("🎞️ AVAILABLE QUALITY", escape_text(quality_text)),
-        "runtime_block": _label_block("⏱️ RUNTIME", escape_text(runtime)),
-        "certification_block": _label_block(
-            "🔞 CERTIFICATION", escape_text(certification)
+        "rating_line": f"⭐ <b>RATING:</b> {escape_text(rating)} / 10\n" if rating else "",
+        "imdb_line": f"🆔 <b>IMDb:</b> {escape_text(imdb_id)}\n" if imdb_id else "",
+        # Premium OTT-style metadata lines (omitted cleanly when unavailable).
+        "genre_block": _field_line("🎭", "GENRES", escape_text(genre_text)),
+        "runtime_block": _field_line("💿", "RUNTIME", escape_text(runtime)),
+        "language_block": _field_line("🗣", "LANGUAGE", escape_text(language_text)),
+        "director_block": _field_line("🎬", "DIRECTOR", escape_text(director_text)),
+        "cast_block": _field_line("👥", "CAST", escape_text(cast_text)),
+        "quality_block": _field_line("✨", "QUALITY", escape_text(quality_text)),
+        "certification_block": _field_line(
+            "🔞", "CERTIFICATION", escape_text(certification)
         ),
-        "story_block": _label_block("🍿 THE STORY", escape_text(description), quote=True),
+        "story_block": (
+            f"\n<b>DESCRIPTION</b>\n<blockquote>{escape_text(description)}</blockquote>\n"
+            if description
+            else ""
+        ),
         "spoiler_block": (
-            "<u>🔐 SPOILER CONTENT</u>\n"
-            f"<blockquote><spoiler>{escape_text(spoiler)}</spoiler></blockquote>\n\n"
+            "\n<b>SPOILER CONTENT</b>\n"
+            f"<blockquote><spoiler>{escape_text(spoiler)}</spoiler></blockquote>\n"
             if spoiler
             else ""
         ),
         # Legacy tokens kept for admin-authored custom templates.
-        "genre_line": f"🎭 Genre: {escape_text(genre_text)}\n" if genre_text else "",
+        "genre_line": f"🎭 <b>GENRES:</b> {escape_text(genre_text)}\n" if genre_text else "",
         "language_line": (
-            f"🌐 Language: {escape_text(language_text)}\n" if language_text else ""
+            f"🗣 <b>LANGUAGE:</b> {escape_text(language_text)}\n" if language_text else ""
         ),
         "quality_line": (
-            f"🎞️ <b>AVAILABLE QUALITIES:</b>\n{escape_text(quality_text)}\n"
+            f"✨ <b>QUALITY:</b> {escape_text(quality_text)}\n"
             if quality_text
             else ""
         ),
-        "runtime_line": f"⏱️ Runtime: {escape_text(runtime)}\n" if runtime else "",
+        "runtime_line": f"💿 <b>RUNTIME:</b> {escape_text(runtime)}\n" if runtime else "",
+        "director_line": f"🎬 <b>DIRECTOR:</b> {escape_text(director_text)}\n" if director_text else "",
+        "cast_line": f"👥 <b>CAST:</b> {escape_text(cast_text)}\n" if cast_text else "",
         "certification_line": (
-            f"🔞 Certification: {escape_text(certification)}\n" if certification else ""
+            f"🔞 <b>CERTIFICATION:</b> {escape_text(certification)}\n" if certification else ""
         ),
         "description_line": (
-            f"\n🍿 <b>THE STORY</b>\n<i>{escape_text(description)}</i>\n\n"
+            f"\n<b>DESCRIPTION</b>\n<blockquote>{escape_text(description)}</blockquote>\n"
             if description
             else ""
         ),
     }
     template = settings.get("movie_caption_template") or DEFAULT_MOVIE_TEMPLATE
+    if template in LEGACY_MOVIE_TEMPLATES:
+        template = DEFAULT_MOVIE_TEMPLATE
     return tidy_caption(_safe_format(template, values))
 
 
@@ -963,7 +1075,6 @@ def build_series_captions(
     rating = clean_metadata_value(metadata.get("rating"))
     imdb_id = clean_metadata_value(metadata.get("imdb_id"))
     genre = clean_metadata_value(metadata.get("genres"))
-    language = _pick_language(first, metadata)
     runtime = clean_metadata_value(metadata.get("runtime"))
     description = _truncate_text(
         clean_metadata_value(metadata.get("plot")), description_limit(settings)
@@ -974,7 +1085,7 @@ def build_series_captions(
         key=_quality_sort_key,
         reverse=True,
     )
-    quality_text = " • ".join(qualities)
+    quality_raw = ", ".join(qualities)
     variants = episode_variant_map(events)
     ordered_codes = sorted(variants, key=episode_sort_key)
     total_episodes = len(ordered_codes) or len({e.get("episode_code") for e in events})
@@ -982,33 +1093,38 @@ def build_series_captions(
 
     title_line = escape_text(title)
     if year:
-        title_line += f" ({escape_text(year)})"
+        title_line += f" [{escape_text(year)}]"
 
     def _episode_line(code: str) -> str:
-        line = f"{escape_text(code)}"
+        match = re.search(r"E\s*(\d{1,4})", str(code or ""), re.IGNORECASE)
+        if match:
+            ep_num = int(match.group(1))
+            base = f"- Episode {ep_num:02d}"
+        else:
+            base = f"- {escape_text(code)}"
         items = variants.get(code) or []
-        if items:
-            line += " — " + escape_text(", ".join(items))
-        return f"• {line}"
+        if len(items) > 1:
+            base += f" ({escape_text(', '.join(items))})"
+        return base
 
-    season_label = (
-        f"SEASON {int(season):02d}" if season is not None else "LIVE EPISODE"
+    season_heading = (
+        f"Season {int(season):02d}" if season is not None else "Episodes"
     )
-    genre_text = _join_bullets(genre)
+    genre_text = _join_commas(genre)
     language_text = _language_display(first, metadata)
-    quality_text = _join_bullets(quality_text)
+    quality_text = _join_commas(quality_raw)
     chunks = chunk_episodes(ordered_codes)
     captions: List[str] = []
     for chunk in chunks:
-        block_lines = ["<b>📦 NEW EPISODES:</b>"] + [_episode_line(code) for code in chunk]
+        episode_lines = [_episode_line(code) for code in chunk]
+        block_lines = [f"<b>{season_heading}</b>"] + episode_lines
         strip = episode_strip(chunk)
         tracker_block = (
-            f"<u>📺 {season_label} — LIVE TRACKER</u>\n\n"
-            f"<b>Episodes Available: {total_episodes}</b>\n\n"
-            f"{escape_text(strip)}\n\n"
-            "<blockquote><i>New episodes and quality updates will appear "
-            "in this same notification.</i></blockquote>\n\n"
-            if strip
+            f"\n<b>EPISODE TRACKER</b>\n"
+            f"{season_heading}\n"
+            + "\n".join(episode_lines)
+            + "\n"
+            if episode_lines
             else ""
         )
         values = {
@@ -1022,7 +1138,7 @@ def build_series_captions(
             "quality": escape_text(quality_text),
             "qualities": escape_text(quality_text),
             "season": "" if season is None else str(int(season)),
-            "episode_list": "\n".join(_episode_line(code) for code in chunk),
+            "episode_list": "\n".join(episode_lines),
             "episode_strip": escape_text(strip),
             "episodes_available": str(total_episodes),
             "new_episodes_block": "\n".join(block_lines),
@@ -1031,33 +1147,37 @@ def build_series_captions(
             "version_count": str(total_versions),
             "runtime": escape_text(runtime),
             "description": escape_text(description),
-            "rating_line": f"⭐ <b>IMDb: {escape_text(rating)}/10</b>\n\n" if rating else "",
-            "imdb_line": f"🆔 IMDb: {escape_text(imdb_id)}\n\n" if imdb_id else "",
-            "genre_block": _label_block("🎭 GENRE", escape_text(genre_text)),
-            "language_block": _label_block("🌐 AUDIO", escape_text(language_text)),
-            "quality_block": _label_block("🎞️ AVAILABLE QUALITY", escape_text(quality_text)),
-            "runtime_block": _label_block("⏱️ RUNTIME", escape_text(runtime)),
-            "story_block": _label_block(
-                "🍿 ABOUT THE SERIES", escape_text(description), quote=True
+            "rating_line": f"⭐ <b>RATING:</b> {escape_text(rating)} / 10\n" if rating else "",
+            "imdb_line": f"🆔 <b>IMDb:</b> {escape_text(imdb_id)}\n" if imdb_id else "",
+            "genre_block": _field_line("🎭", "GENRES", escape_text(genre_text)),
+            "language_block": _field_line("🗣", "LANGUAGE", escape_text(language_text)),
+            "quality_block": _field_line("✨", "QUALITY", escape_text(quality_text)),
+            "runtime_block": _field_line("💿", "RUNTIME", escape_text(runtime)),
+            "story_block": (
+                f"\n<b>DESCRIPTION</b>\n<blockquote>{escape_text(description)}</blockquote>\n"
+                if description
+                else ""
             ),
             # Legacy tokens kept for admin-authored custom templates.
-            "genre_line": f"🎭 Genre: {escape_text(genre_text)}\n" if genre_text else "",
+            "genre_line": f"🎭 <b>GENRES:</b> {escape_text(genre_text)}\n" if genre_text else "",
             "language_line": (
-                f"🌐 Language: {escape_text(language_text)}\n" if language_text else ""
+                f"🗣 <b>LANGUAGE:</b> {escape_text(language_text)}\n" if language_text else ""
             ),
             "quality_line": (
-                f"🎞️ <b>AVAILABLE QUALITIES:</b>\n{escape_text(quality_text)}\n"
+                f"✨ <b>QUALITY:</b> {escape_text(quality_text)}\n"
                 if quality_text
                 else ""
             ),
-            "runtime_line": f"⏱️ Runtime: {escape_text(runtime)}\n" if runtime else "",
+            "runtime_line": f"💿 <b>RUNTIME:</b> {escape_text(runtime)}\n" if runtime else "",
             "description_line": (
-                f"\n🍿 <b>ABOUT THE SERIES</b>\n<i>{escape_text(description)}</i>\n\n"
+                f"\n<b>DESCRIPTION</b>\n<blockquote>{escape_text(description)}</blockquote>\n"
                 if description
                 else ""
             ),
         }
         template = settings.get("series_caption_template") or DEFAULT_SERIES_TEMPLATE
+        if template in LEGACY_SERIES_TEMPLATES:
+            template = DEFAULT_SERIES_TEMPLATE
         captions.append(tidy_caption(_safe_format(template, values)))
 
     if len(captions) > 1:
@@ -1099,12 +1219,18 @@ def build_payload(
         )
     poster = ""
     if settings.get("poster_enabled", True):
+        metadata_dict = metadata or {}
         poster = (
-            clean_metadata_value((metadata or {}).get("poster"))
+            clean_metadata_value(metadata_dict.get("backdrop"))
+            or clean_metadata_value(metadata_dict.get("poster"))
             # A poster stored on the event (manual override / older record) is
             # still usable when IMDb metadata is disabled or unavailable.
             or (clean_metadata_value(events[0].get("poster")) if events else "")
-            or clean_metadata_value(settings.get("fallback_poster"))
+            or (
+                clean_metadata_value(settings.get("fallback_poster"))
+                if not metadata_dict
+                else ""
+            )
         )
     if poster and not poster.lower().startswith(("http://", "https://")):
         poster = ""
@@ -1112,10 +1238,14 @@ def build_payload(
         "Notification payload %s: poster=%s (metadata_poster=%s fallback=%s)",
         owner_id,
         _poster_label(poster) or "none",
-        bool(clean_metadata_value((metadata or {}).get("poster"))),
+        bool(
+            clean_metadata_value((metadata or {}).get("backdrop"))
+            or clean_metadata_value((metadata or {}).get("poster"))
+        ),
         bool(clean_metadata_value(settings.get("fallback_poster"))),
     )
-    primary_url = _resolve_button_url(settings, kind, bot)
+    display_title = _display_title(events[0], metadata or {}) if events else ""
+    primary_url = _resolve_button_url(settings, kind, bot, title=display_title)
     primary_label = normalize_button_text(settings.get("primary_button_text"), "GET FILE")
     channel_url = str(settings.get("channel_button_url") or _CHANNEL_URL_DEFAULT).strip()
     channel_label = normalize_button_text(
@@ -1133,7 +1263,7 @@ def build_payload(
         "poster": poster,
         "buttons": buttons,
         "button_text": normalize_button_text(settings.get("button_text"), "GET NOW"),
-        "button_url": _resolve_button_url(settings, kind, bot),
+        "button_url": primary_url,
         "created_at": _now(),
     }
 
@@ -1307,6 +1437,10 @@ async def get_settings(force: bool = False) -> Dict[str, Any]:
                 merged.update(value)
         except Exception:
             logger.debug("Notification settings read failed", exc_info=True)
+    if merged.get("movie_caption_template") in LEGACY_MOVIE_TEMPLATES:
+        merged["movie_caption_template"] = DEFAULT_MOVIE_TEMPLATE
+    if merged.get("series_caption_template") in LEGACY_SERIES_TEMPLATES:
+        merged["series_caption_template"] = DEFAULT_SERIES_TEMPLATE
     _settings_cache["value"] = merged
     _settings_cache["expires"] = now + SETTINGS_CACHE_TTL
     return deepcopy(merged)
@@ -1838,6 +1972,45 @@ async def process_late_updates(bot=None, limit: int = 10) -> int:
     return processed
 
 
+def _pyrogram_html_parse_mode():
+    try:
+        from pyrogram import enums
+
+        return enums.ParseMode.HTML
+    except Exception:
+        return "html"
+
+
+def _pyrogram_message_not_modified():
+    try:
+        from pyrogram.errors import MessageNotModified
+
+        return MessageNotModified
+    except Exception:
+        class _FallbackMessageNotModified(Exception):
+            pass
+
+        return _FallbackMessageNotModified
+
+
+def _pyrogram_keyboard_classes():
+    try:
+        from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+        return InlineKeyboardButton, InlineKeyboardMarkup
+    except Exception:
+        class _FallbackButton:
+            def __init__(self, text: str, url: str = ""):
+                self.text = text
+                self.url = url
+
+        class _FallbackMarkup:
+            def __init__(self, inline_keyboard):
+                self.inline_keyboard = inline_keyboard
+
+        return _FallbackButton, _FallbackMarkup
+
+
 async def _edit_existing_deliveries(
     batch: Dict[str, Any],
     payload: Dict[str, Any],
@@ -1849,8 +2022,8 @@ async def _edit_existing_deliveries(
     handle = _database()
     if handle is None:
         return []
-    from pyrogram import enums
-    from pyrogram.errors import MessageNotModified
+    html_parse_mode = _pyrogram_html_parse_mode()
+    MessageNotModified = _pyrogram_message_not_modified()
 
     message_ids = batch.get("message_ids") or {}
     updated: List[str] = []
@@ -1876,7 +2049,7 @@ async def _edit_existing_deliveries(
                 chat_id=chat_ref,
                 message_id=int(message_id),
                 caption=caption,
-                parse_mode=enums.ParseMode.HTML,
+                parse_mode=html_parse_mode,
                 reply_markup=markup,
             )
             edited = True
@@ -1899,7 +2072,7 @@ async def _edit_existing_deliveries(
                     chat_id=chat_ref,
                     message_id=int(message_id),
                     text=caption,
-                    parse_mode=enums.ParseMode.HTML,
+                    parse_mode=html_parse_mode,
                     reply_markup=markup,
                     disable_web_page_preview=True,
                 )
@@ -1945,7 +2118,7 @@ async def _edit_existing_deliveries(
 
 def _build_markup(delivery: Dict[str, Any]):
     try:
-        from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+        InlineKeyboardButton, InlineKeyboardMarkup = _pyrogram_keyboard_classes()
 
         # Two-button notifications carry an explicit ``buttons`` list. Each
         # button is placed on its own row (vertical layout) and validated
@@ -2071,7 +2244,7 @@ async def _attempt_poster(
 
 
 async def _deliver(bot, delivery: Dict[str, Any]) -> Any:
-    from pyrogram import enums
+    html_parse_mode = _pyrogram_html_parse_mode()
 
     chat_ref = _chat_ref(delivery.get("chat_id"))
     markup = _build_markup(delivery)
@@ -2079,11 +2252,11 @@ async def _deliver(bot, delivery: Dict[str, Any]) -> Any:
     # NOTE: send_photo() does not accept disable_web_page_preview; passing it
     # raised TypeError and silently forced every notification back to text.
     photo_kwargs = {
-        "parse_mode": enums.ParseMode.HTML,
+        "parse_mode": html_parse_mode,
         "reply_markup": markup,
     }
     text_kwargs = {
-        "parse_mode": enums.ParseMode.HTML,
+        "parse_mode": html_parse_mode,
         "reply_markup": markup,
         "disable_web_page_preview": True,
     }
@@ -2518,8 +2691,8 @@ async def check_destination(bot, chat_id: Any) -> Tuple[bool, str]:
 
 async def send_test_notification(bot, fallback_chat_id: int) -> List[Tuple[str, bool, str]]:
     settings = await get_settings(force=True)
-    from pyrogram import enums
-    from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    html_parse_mode = _pyrogram_html_parse_mode()
+    InlineKeyboardButton, InlineKeyboardMarkup = _pyrogram_keyboard_classes()
 
     primary_label = normalize_button_text(settings.get("primary_button_text"), "GET FILE")
     primary_url = _resolve_button_url(settings, "movie", bot)
@@ -2546,7 +2719,7 @@ async def send_test_notification(bot, fallback_chat_id: int) -> List[Tuple[str, 
             await bot.send_message(
                 chat_ref,
                 text,
-                parse_mode=enums.ParseMode.HTML,
+                parse_mode=html_parse_mode,
                 reply_markup=markup,
                 disable_web_page_preview=True,
             )

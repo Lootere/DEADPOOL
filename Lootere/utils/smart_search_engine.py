@@ -70,18 +70,21 @@ _METADATA_KEEP_IN_BRACKETS_RE = re.compile(
 )
 
 _LEADING_SITE_OR_HANDLE_RE = re.compile(
-    r"^\s*(?:@[A-Za-z0-9_.]+\s*[-_.:|]*\s*|"
-    r"(?:https?://)?(?:www\.)?[A-Za-z0-9-]+\.(?:com|org|net|in|me|to|cc|tf|wf|lol|xyz|live|club|site|info|pro|top|pw|pk|co)\s*[-_.:|]+\s*)+",
+    r"^\s*(?:@[A-Za-z0-9.]+(?:_[A-Za-z0-9.]+)*\s+[-_.:|]*\s*|"
+    r"@[A-Za-z0-9.]*?(?:bot|movies?|zip|uploads?|official|channel|links?|hub|club|team|lootere|venom|rkmovies)[A-Za-z0-9.]*[-_.:|\s]+|"
+    r"@[A-Za-z0-9.]+[-_.:|]+\s*|"
+    r"(?:https?://)?(?:www\.)?[A-Za-z0-9-]+\.(?:com|org|net|in|me|to|cc|tf|wf|lol|xyz|live|club|site|info|pro|top|pw|pk|co|phd|art|fun|lat| monster|one|pics|run|skin|surf|vip|win)\s*[-_.:|]+\s*)+",
     flags=re.IGNORECASE,
 )
 
 _LEADING_PROMO_PREFIX_RE = re.compile(
-    r"(?i)^\s*(?:[a-z0-9_.]*(?:movies?zip|rkmovies\w*|lootere\w*|deadpool\w*|"
-    r"team|channel|uploads?|releases?|official)\s*[-_.:|]+\s*)+"
+    r"(?i)^\s*(?:[a-z0-9_.]*(?:movies?zip|rkmovies\w*|lootere\w*|deadpool\w*)|"
+    r"venom(?:[-_.\s]*(?:movies?|bot|official|hub|club|links?|team|channel|uploads?))?|"
+    r"(?:team|channel|uploads?|releases?|official|bot))\s*[-_.:|]+\s*"
 )
 
 _INLINE_HANDLE_OR_URL_RE = re.compile(
-    r"(?i)(?:(?<!\w)@[A-Za-z0-9_]{3,}\b|https?://\S+|t\.me/\S+|telegram\.me/\S+|"
+    r"(?i)(?:(?<!\w)@[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\b|https?://\S+|t\.me/\S+|telegram\.me/\S+|"
     r"\bwww\.[A-Za-z0-9-]+\.[a-z]{2,6}\b)"
 )
 

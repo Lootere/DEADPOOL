@@ -91,6 +91,8 @@ class CaptionTests(unittest.TestCase):
             "poster": "https://example.com/poster.jpg",
             "imdb_id": "tt1234567",
             "runtime": "2h 10m",
+            "director": "Rajkumar Hirani",
+            "cast": "Shah Rukh Khan, Taapsee Pannu",
             "certificates": "UA",
         }
 
@@ -98,17 +100,17 @@ class CaptionTests(unittest.TestCase):
         event = engine.build_event(FakeMedia("Example.Movie.2025.1080p.Hindi.mkv"))
         caption = engine.build_movie_caption(event, self.full_metadata(), engine.DEFAULT_SETTINGS)
         for value in (
-            "🔥 NEW MOVIE DROP",
-            "Example Movie (2025)",
-            "⭐ <b>IMDb: 7.8/10</b>",
-            "<u>🎭 GENRE</u>",
-"Action • Thriller",
-            "<u>🌍 LANGUAGE</u>",
-            "Hindi",
-            "<u>🎞️ AVAILABLE QUALITY</u>",
-            "1080p",
-            "<u>🍿 THE STORY</u>",
-            "tt1234567",
+            "<b>New File Added</b>",
+            "🍿 <b>TITLE:</b> Example Movie [2025]",
+            "⭐ <b>RATING:</b> 7.8 / 10",
+            "🎭 <b>GENRES:</b> Action, Thriller",
+            "💿 <b>RUNTIME:</b> 2h 10m",
+            "🗣 <b>LANGUAGE:</b> Hindi, English",
+            "🎬 <b>DIRECTOR:</b> Rajkumar Hirani",
+            "👥 <b>CAST:</b> Shah Rukh Khan, Taapsee Pannu",
+            "✨ <b>QUALITY:</b> 1080p",
+            "<b>DESCRIPTION</b>",
+            "<blockquote>A short and informative movie description.</blockquote>",
         ):
             self.assertIn(value, caption)
 
@@ -118,8 +120,11 @@ class CaptionTests(unittest.TestCase):
         self.assertNotIn("None", caption)
         self.assertNotIn("N/A", caption)
         self.assertNotIn("null", caption)
-        self.assertNotIn("⭐ IMDb:", caption)
-        self.assertIn("Plain Movie", caption)
+        self.assertNotIn("⭐ <b>RATING:</b>", caption)
+        self.assertNotIn("🎬 <b>DIRECTOR:</b>", caption)
+        self.assertNotIn("👥 <b>CAST:</b>", caption)
+        self.assertNotIn("<b>DESCRIPTION</b>", caption)
+        self.assertIn("Plain Movie [2025]", caption)
 
     def test_metadata_matching_rejects_wrong_year_and_title(self):
         event = engine.build_event(FakeMedia("Example.Movie.2025.1080p.mkv"))
@@ -139,11 +144,12 @@ class CaptionTests(unittest.TestCase):
         ]
         captions = engine.build_series_captions(events, {}, engine.DEFAULT_SETTINGS)
         text = "\n".join(captions)
-        self.assertIn("🚀 NEW SERIES DROP", text)
-        self.assertIn("Akka", text)
+        self.assertIn("<b>New Series Episodes Added</b>", text)
+        self.assertIn("📺 <b>TITLE:</b> Akka [2026]", text)
+        self.assertIn("<b>EPISODE TRACKER</b>", text)
+        self.assertIn("Season 01", text)
         for index in range(1, 6):
-            self.assertIn(f"E{index:02d}", text)
-        self.assertIn("Episodes Available: 5", text)
+            self.assertIn(f"- Episode {index:02d}", text)
         self.assertIn("1080p", text)
         self.assertIn("720p", text)
 
@@ -169,7 +175,7 @@ class CaptionTests(unittest.TestCase):
         found = set()
         for caption in captions:
             self.assertLessEqual(len(caption), 4096)
-            found.update(re.findall(r"E\d{2,3}(?= •|$|\n)", caption))
+            found.update(re.findall(r"Episode \d{2,3}", caption))
         self.assertEqual(len(found), 120)
         self.assertIn("Part 1/", captions[0])
 
@@ -343,9 +349,9 @@ class DeliveryPolicyTests(unittest.TestCase):
         self.assertEqual(ordered, ["E02 S01", "E01 S02", "E10 S02"])
 
     def test_metadata_value_cleanup(self):
-        for value in (None, "None", "N/A", "null", "  "):
+        for value in (None, "None", "N/A", "null", "  ", ", ,"):
             self.assertEqual(engine.clean_metadata_value(value), "")
-        self.assertEqual(engine.clean_metadata_value("  Action ,  Thriller "), "Action , Thriller")
+        self.assertEqual(engine.clean_metadata_value("  Action , , Thriller , "), "Action, Thriller")
 
 
 class IntegrationAuditTests(unittest.TestCase):
@@ -977,8 +983,10 @@ class SeriesGroupingTests(unittest.IsolatedAsyncioTestCase):
         # One notification per destination.
         self.assertEqual(len(bot.messages), 2, f"Expected 2 messages, got {len(bot.messages)}")
         caption = bot.messages[0]["text"]
+        self.assertIn("<b>EPISODE TRACKER</b>", caption)
+        self.assertIn("Season 01", caption)
         for ep in range(1, 9):
-            self.assertIn(f"E{ep:02d}", caption, f"Missing episode E{ep:02d}")
+            self.assertIn(f"- Episode {ep:02d}", caption, f"Missing episode Episode {ep:02d}")
 
     async def test_single_digit_episodes_not_collapsed(self):
         """Regression: E1..E8 in separate tokens must count as 8 episodes.
@@ -996,8 +1004,8 @@ class SeriesGroupingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(bot.messages), 2)
         caption = bot.messages[0]["text"]
         for ep in range(1, 9):
-            self.assertIn(f"E{ep:02d}", caption, f"Missing episode E{ep:02d}")
-        self.assertIn("Episodes Available: 8", caption)
+            self.assertIn(f"- Episode {ep:02d}", caption, f"Missing episode Episode {ep:02d}")
+        self.assertEqual(len(re.findall(r"- Episode \d{2}", caption)), 8)
 
     async def test_episode_quality_variants(self):
         bot = FakeBot()

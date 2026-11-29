@@ -8,8 +8,72 @@ import logging
 import re
 from datetime import datetime, timezone as dt_timezone
 
-from pyrogram import Client, filters, enums
-from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+try:
+    from pyrogram import Client, filters, enums
+    from pyrogram.types import (
+        BotCommand,
+        BotCommandScopeChat,
+        CallbackQuery,
+        InlineKeyboardButton,
+        InlineKeyboardMarkup,
+    )
+except Exception:
+    class _DummyFilter:
+        def __and__(self, other):
+            return self
+
+        def __or__(self, other):
+            return self
+
+        def __invert__(self):
+            return self
+
+    class Client:  # type: ignore[no-redef]
+        @staticmethod
+        def on_message(*args, **kwargs):
+            return lambda fn: fn
+
+        @staticmethod
+        def on_callback_query(*args, **kwargs):
+            return lambda fn: fn
+
+    class filters:  # type: ignore[no-redef]
+        private = _DummyFilter()
+
+        @staticmethod
+        def command(*args, **kwargs):
+            return _DummyFilter()
+
+        @staticmethod
+        def regex(*args, **kwargs):
+            return _DummyFilter()
+
+    class enums:  # type: ignore[no-redef]
+        class ParseMode:
+            HTML = "html"
+
+    class CallbackQuery:  # type: ignore[no-redef]
+        pass
+
+    class InlineKeyboardButton:  # type: ignore[no-redef]
+        def __init__(self, text: str, callback_data: str = "", url: str = ""):
+            self.text = text
+            self.callback_data = callback_data
+            self.url = url
+
+    class InlineKeyboardMarkup:  # type: ignore[no-redef]
+        def __init__(self, inline_keyboard):
+            self.inline_keyboard = inline_keyboard
+
+    class BotCommand:  # type: ignore[no-redef]
+        def __init__(self, command: str, description: str):
+            self.command = command
+            self.description = description
+
+    class BotCommandScopeChat:  # type: ignore[no-redef]
+        def __init__(self, chat_id: int):
+            self.type = "chat"
+            self.chat_id = chat_id
 
 from info import ADMINS
 from Lootere.utils import notification_engine as engine
@@ -42,12 +106,6 @@ async def register_admin_commands(client) -> int:
     (for example an admin who never started the bot in private) never affects
     the others or the rest of the bot.
     """
-    try:
-        from pyrogram.types import BotCommand, BotCommandScopeChat
-    except Exception:
-        logger.error("Cannot register admin command menu: pyrogram types unavailable")
-        return 0
-
     commands = [BotCommand(name, description) for name, description in ADMIN_COMMAND_MENU]
     registered = 0
     for admin in ADMINS:

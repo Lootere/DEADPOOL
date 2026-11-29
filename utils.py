@@ -555,13 +555,13 @@ def get_size(size):
         size /= 1024.0
     return "%.2f %s" % (size, units[i])
     
-def list_to_str(k): 
+def list_to_str(k):
     if not k:
-        return "N/A"
-    elif len(k) == 1:
-        return str(k[0])
-    else:
-        return ' '.join(f'{elem}, ' for elem in k)
+        return ""
+    cleaned = [str(elem).strip().strip(",") for elem in k if elem is not None and str(elem).strip().strip(",")]
+    if not cleaned:
+        return ""
+    return ", ".join(cleaned)
         
 def get_file_id(msg: Message):
     if msg.media:

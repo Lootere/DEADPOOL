@@ -335,20 +335,15 @@ class MetadataProviderTests(unittest.TestCase):
         metadata = imdb.metadata_from_node(FULL_MOVIE_NODE)
         caption = engine.build_movie_caption(event, metadata, engine.DEFAULT_SETTINGS)
         for expected in (
-            "🔥 NEW MOVIE DROP",
-            "Kongsi (2011)",
-            "⭐ <b>IMDb: 5.2/10</b>",
-            "🆔 IMDb: tt1932660",
-            "<u>🎭 GENRE</u>",
-            "Action • Comedy",
-            "<u>🌍 LANGUAGE</u>",
-            "Malay",
-            "<u>🎞️ AVAILABLE QUALITY</u>",
-            "720p",
-            "<u>⏱️ RUNTIME</u>",
-            "1h 30m",
-            "<u>🍿 THE STORY</u>",
-            "secret societies",
+            "<b>New File Added</b>",
+            "🍿 <b>TITLE:</b> Kongsi [2011]",
+            "⭐ <b>RATING:</b> 5.2 / 10",
+            "🎭 <b>GENRES:</b> Action, Comedy",
+            "💿 <b>RUNTIME:</b> 1h 30m",
+            "🗣 <b>LANGUAGE:</b> Malay",
+            "✨ <b>QUALITY:</b> 720p",
+            "<b>DESCRIPTION</b>",
+            "<blockquote>A murderer is sent to curb secret societies in Kuala Lumpur.</blockquote>",
         ):
             self.assertIn(expected, caption)
         for forbidden in ("None", "N/A", "null"):
@@ -366,6 +361,7 @@ class MetadataProviderTests(unittest.TestCase):
     def test_movie_with_no_poster_stays_text_safe(self):
         metadata = imdb.metadata_from_node(FULL_MOVIE_NODE)
         metadata.pop("poster")
+        metadata.pop("backdrop", None)
         payload = engine.build_payload(
             "owner", "movie", [movie_event()], metadata, engine.DEFAULT_SETTINGS
         )
@@ -430,17 +426,85 @@ class MetadataProviderTests(unittest.TestCase):
         captions = engine.build_series_captions(events, metadata, engine.DEFAULT_SETTINGS)
         text = "\n".join(captions)
         for expected in (
-            "🚀 NEW SERIES DROP",
-            "Akka (2026)",
-            "⭐ <b>IMDb: 7.4/10</b>",
-            "<u>🎭 GENRE</u>",
-            "Crime • Drama",
-            "ABOUT THE SERIES",
-            "Episodes Available: 3",
+            "<b>New Series Episodes Added</b>",
+            "📺 <b>TITLE:</b> Akka [2026]",
+            "⭐ <b>RATING:</b> 7.4 / 10",
+            "🎭 <b>GENRES:</b> Crime, Drama",
+            "🗣 <b>LANGUAGE:</b> Hindi",
+            "✨ <b>QUALITY:</b> 1080p",
+            "<b>EPISODE TRACKER</b>",
+            "Season 01",
+            "<b>DESCRIPTION</b>",
+            "<blockquote>A woman fights a powerful crime network.</blockquote>",
         ):
             self.assertIn(expected, text)
         for episode in range(1, 4):
-            self.assertIn(f"E{episode:02d}", text)
+            self.assertIn(f"- Episode {episode:02d}", text)
+
+    def test_landscape_backdrop_and_credits_extracted_from_graphql_node(self):
+        node = dict(FULL_MOVIE_NODE)
+        node["images"] = {
+            "edges": [
+                {
+                    "node": {
+                        "url": "https://m.media-amazon.com/images/M/portrait.jpg",
+                        "width": 800,
+                        "height": 1200,
+                        "type": "poster",
+                    }
+                },
+                {
+                    "node": {
+                        "url": "https://m.media-amazon.com/images/M/landscape_16x9.jpg",
+                        "width": 1920,
+                        "height": 1080,
+                        "type": "still_frame",
+                    }
+                },
+            ]
+        }
+        node["principalCredits"] = [
+            {
+                "category": {"id": "director", "text": "Director"},
+                "credits": [{"name": {"nameText": {"text": "Farid Kamil"}}}],
+            },
+            {
+                "category": {"id": "cast", "text": "Stars"},
+                "credits": [
+                    {"name": {"nameText": {"text": "Shaheizy Sam"}}},
+                    {"name": {"nameText": {"text": "Fizo Omar"}}},
+                ],
+            },
+        ]
+        metadata = imdb.metadata_from_node(node)
+        self.assertEqual(
+            metadata["backdrop"], "https://m.media-amazon.com/images/M/landscape_16x9.jpg"
+        )
+        self.assertEqual(metadata["poster"], metadata["backdrop"])
+        self.assertEqual(metadata["director"], "Farid Kamil")
+        self.assertEqual(metadata["cast"], "Shaheizy Sam, Fizo Omar")
+
+    def test_venom_prefix_stripped_and_distinct_movies_get_unique_posters(self):
+        event_a = engine.build_event(
+            FakeMedia("@Venom_Bot_Jawan.2023.1080p.Hindi.WEB-DL.mkv", unique="v-a")
+        )
+        event_b = engine.build_event(
+            FakeMedia("Venom - Leo.2023.1080p.Hindi.WEB-DL.mkv", unique="v-b")
+        )
+        self.assertEqual(event_a["title"], "Jawan")
+        self.assertEqual(event_b["title"], "Leo")
+        self.assertNotIn("venom", event_a["title"].lower())
+        self.assertNotIn("venom", event_b["title"].lower())
+
+        # Unrelated Venom metadata must never match Jawan or Leo
+        venom_meta = {
+            "title": "Venom",
+            "year": "2018",
+            "imdb_id": "tt1270797",
+            "poster": "https://m.media-amazon.com/images/M/venom.jpg",
+        }
+        self.assertFalse(engine._metadata_matches(event_a, venom_meta))
+        self.assertFalse(engine._metadata_matches(event_b, venom_meta))
 
     def test_provider_timeout_is_reported(self):
         original = imdb._http_json
@@ -752,7 +816,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat_ids, {"-100111", "-100222"})
         for photo in bot.photos:
             self.assertEqual(photo["photo"], FULL_MOVIE_NODE["primaryImage"]["url"])
-            self.assertIn("Kongsi (2011)", photo["caption"])
+            self.assertIn("Kongsi [2011]", photo["caption"])
             self.assertIsNotNone(photo["reply_markup"])
             rows = photo["reply_markup"].inline_keyboard
             self.assertEqual(len(rows), 2)
@@ -812,7 +876,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             engine.resolve_metadata = original_resolve
         self.assertEqual(bot.photos, [])
         self.assertEqual(len(bot.messages), 2)
-        self.assertIn("Kongsi (2011)", bot.messages[0]["text"])
+        self.assertIn("Kongsi [2011]", bot.messages[0]["text"])
 
     async def test_long_caption_is_sent_as_text_not_failed(self):
         bot = FakeBot()
