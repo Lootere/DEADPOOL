@@ -386,6 +386,13 @@ async def reply_stream(client, message):
 @Client.on_message(filters.private & filters.text & filters.incoming)
 async def pm_text(bot, message):
     try:
+        from plugins.Dev_Feature.Premium import handle_vip_admin_edit_input
+        if await handle_vip_admin_edit_input(bot, message):
+            return
+    except Exception as e:
+        logger.error(f"Error handling VIP admin edit prompt: {e}")
+
+    try:
         from Lootere.utils.payment_manager import payment_manager
         admin_state = payment_manager.get_admin_state(message.from_user.id)
         if admin_state:
@@ -419,7 +426,10 @@ async def pm_text(bot, message):
     if not await db.is_user_exist(message.from_user.id):
         await db.add_user(message.from_user.id, message.from_user.first_name)
     await message.react(emoji=random.choice(REACTION), big=True)
-    if message.text.startswith("/") or message.text.startswith("#"): return
+    if message.text.startswith("/") or message.text.startswith("#"):
+        if message.text.startswith("/") and hasattr(message, "continue_propagation"):
+            await message.continue_propagation()
+        return
     if await db.get_setting("PM_FILTER", default=PM_FILTER) or await db.has_premium_access(message.from_user.id):
         await auto_filter(bot, message)
     else:
@@ -2293,7 +2303,10 @@ async def cb_handler(client: Client, query: CallbackQuery):
         if product_type == "group_premium":
             plan_obj = subscription_manager.dest_mgr.get_plan(plan_id)
             if plan_obj:
+                plan_id = plan_obj.get("id", plan_id)
                 plan_name = plan_obj.get("name", plan_name)
+                days = int(plan_obj.get("duration_days", days))
+                amount = str(plan_obj.get("price", amount))
         else:
             bot_plans = await get_premium_plans()
             for bp in bot_plans:
@@ -2582,22 +2595,32 @@ async def cb_handler(client: Client, query: CallbackQuery):
     elif query.data == "admic":
         if query.from_user.id not in ADMINS:
             return await query.answer("⚠️ ʏᴏᴜ'ʀᴇ ɴᴏᴛ ᴀ ʙᴏᴛ ᴀᴅᴍɪɴ !", show_alert=True)        
-        buttons = [[
-            InlineKeyboardButton('◁ 𝐁𝐀𝐂𝐊', callback_data='help'), 
-            InlineKeyboardButton('𝐍𝐄𝐗𝐓 ➜', callback_data='admic2')
-        ]]
+        buttons = [
+            [InlineKeyboardButton('💎 VIP Plan Manager', callback_data='vip_mgr#main')],
+            [
+                InlineKeyboardButton('◁ 𝐁𝐀𝐂𝐊', callback_data='help'), 
+                InlineKeyboardButton('𝐍𝐄𝐗𝐓 ➜', callback_data='admic2')
+            ]
+        ]
         reply_markup = InlineKeyboardMarkup(buttons)
         await _edit_help_page(client, query, script.ADMIC_TXT, reply_markup)
         await query.answer()
         
     elif query.data == "admic2":
+        if query.from_user.id not in ADMINS:
+            return await query.answer("⚠️ ʏᴏᴜ'ʀᴇ ɴᴏᴛ ᴀ ʙᴏᴛ ᴀᴅᴍɪɴ !", show_alert=True)
         buttons = [
+            [InlineKeyboardButton('💎 VIP Plan Manager', callback_data='vip_mgr#main')],
             [InlineKeyboardButton('🗄️ Multi-DB Status', callback_data='multidb#main')],
             [InlineKeyboardButton('◁ 𝐁𝐀𝐂𝐊', callback_data='admic')]
         ]
         reply_markup = InlineKeyboardMarkup(buttons)
         await _edit_help_page(client, query, script.ADMIC_TEX2T, reply_markup)
         await query.answer()
+
+    elif query.data.startswith("vip_mgr#"):
+        from plugins.Dev_Feature.Premium import handle_vip_plan_manager_callback
+        await handle_vip_plan_manager_callback(client, query)
 
     elif query.data == "help":
         buttons = [[

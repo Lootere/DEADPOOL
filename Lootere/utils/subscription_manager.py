@@ -51,10 +51,36 @@ logger = logging.getLogger(__name__)
 
 
 
+FIXED_VIP_DESTINATIONS: Tuple[str, ...] = (
+    "dest_group1",
+    "dest_channel1",
+    "dest_channel2",
+)
+
+FIXED_VIP_DESTINATION_META: Tuple[Tuple[str, str, str], ...] = (
+    ("dest_group1", "VIP Discussion Group", "group"),
+    ("dest_channel1", "VIP Movies Channel", "channel"),
+    ("dest_channel2", "VIP Series Channel", "channel"),
+)
+
+CANONICAL_VIP_PLAN_IDS: Tuple[str, ...] = ("silver", "gold", "diamond")
+
+CANONICAL_VIP_PLAN_NAMES: Dict[str, str] = {
+    "silver": "Silver VIP",
+    "gold": "Gold VIP",
+    "diamond": "Diamond VIP",
+}
+
+
 class DestinationManager:
     """Manages Telegram Destinations (Private Groups & Private Channels).
     
     Operates independently from Bot Premium.
+    Enforces that Silver, Gold, and Diamond VIP plans permanently include
+    the fixed three VIP destinations:
+      1. VIP Discussion Group (dest_group1)
+      2. VIP Movies Channel (dest_channel1)
+      3. VIP Series Channel (dest_channel2)
     """
     def __init__(self, db_client=None):
         self.db = db_client
@@ -62,79 +88,218 @@ class DestinationManager:
         self._destinations: Dict[str, dict] = {}
         self._plans: Dict[str, dict] = {}
         self._initialized: bool = False
+        self._lock = asyncio.Lock()
+        self._audit_log: List[dict] = []
+        self._pending_admin_edits: Dict[int, dict] = {}
+        self._seed_default_destinations_and_plans()
+
+    def _seed_default_destinations_and_plans(
+        self,
+        default_group_id=None,
+        default_channel1_id=None,
+        default_channel2_id=None,
+    ):
+        """Ensure the fixed three destinations and three canonical plans exist in memory."""
+        chat_id_map = {
+            "dest_group1": default_group_id,
+            "dest_channel1": default_channel1_id,
+            "dest_channel2": default_channel2_id,
+        }
+        for dest_id, dest_name, dest_type in FIXED_VIP_DESTINATION_META:
+            existing = self._destinations.get(dest_id, {})
+            raw_cid = chat_id_map.get(dest_id)
+            if raw_cid is not None and str(raw_cid).strip() != "":
+                cid = int(raw_cid)
+            else:
+                cid = int(existing.get("chat_id", 0))
+            self._destinations[dest_id] = {
+                "id": dest_id,
+                "name": dest_name,
+                "chat_id": cid,
+                "type": dest_type,
+                "status": existing.get("status", "active"),
+                "created_at": existing.get("created_at", datetime.now(IST)),
+            }
+
+        if not self._plans:
+            self._plans = {
+                "silver": {
+                    "id": "silver",
+                    "name": "Silver VIP",
+                    "destinations": list(FIXED_VIP_DESTINATIONS),
+                    "price": "₹35/month",
+                    "price_inr": 35,
+                    "duration_days": 30,
+                },
+                "gold": {
+                    "id": "gold",
+                    "name": "Gold VIP",
+                    "destinations": list(FIXED_VIP_DESTINATIONS),
+                    "price": "₹35/month",
+                    "price_inr": 35,
+                    "duration_days": 30,
+                },
+                "diamond": {
+                    "id": "diamond",
+                    "name": "Diamond VIP",
+                    "destinations": list(FIXED_VIP_DESTINATIONS),
+                    "price": "₹35/month",
+                    "price_inr": 35,
+                    "duration_days": 30,
+                },
+            }
+
+    @staticmethod
+    def normalize_plan_id(plan_id: Any, allow_legacy_alias: bool = True) -> Optional[str]:
+        """Normalize plan identifier to canonical 'silver', 'gold', or 'diamond'."""
+        if not plan_id or not isinstance(plan_id, str):
+            return None
+        cleaned = plan_id.strip().lower()
+        if cleaned in CANONICAL_VIP_PLAN_IDS:
+            return cleaned
+        if allow_legacy_alias and cleaned == "vip":
+            return "diamond"
+        return None
+
+    @staticmethod
+    def validate_and_normalize_price(price_input: Any) -> Tuple[bool, str, Optional[float]]:
+        """Validate a VIP plan price (must be a positive INR amount) and normalize display format."""
+        if price_input is None or isinstance(price_input, bool):
+            return False, "Price cannot be empty.", None
+        raw = str(price_input).strip()
+        if not raw:
+            return False, "Price cannot be empty.", None
+        if raw.startswith("-"):
+            return False, "Price must be a positive amount greater than zero.", None
+
+        has_month_suffix = bool(re.search(r"/\s*(?:month|mo)\b", raw, flags=re.IGNORECASE))
+        cleaned = re.sub(r"^(?:₹|inr|rs\.?)\s*", "", raw, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*/\s*(?:month|mo)\b.*$", "", cleaned, flags=re.IGNORECASE).strip()
+
+        if not cleaned or cleaned.startswith("-"):
+            return False, "Price must be a valid positive numeric amount.", None
+        if not re.match(r"^\d+(?:\.\d{1,2})?$", cleaned):
+            return False, "Invalid price. Price must be a valid positive number (e.g. 35, 49, 99).", None
+
+        try:
+            val = float(cleaned)
+        except ValueError:
+            return False, "Invalid price. Could not parse numeric amount.", None
+
+        if val <= 0:
+            return False, "Price must be greater than zero.", None
+
+        num_str = str(int(val)) if val.is_integer() else f"{val:g}"
+        formatted = f"₹{num_str}/month" if has_month_suffix else f"₹{num_str}"
+        return True, formatted, val
+
+    @staticmethod
+    def validate_and_normalize_days(days_input: Any) -> Tuple[bool, str, Optional[int]]:
+        """Validate a VIP plan duration in days (must be a positive whole integer)."""
+        if days_input is None or isinstance(days_input, bool):
+            return False, "Duration must be a positive whole number of days.", None
+        if isinstance(days_input, float):
+            return False, "Duration must be a whole number of days (no decimals).", None
+        raw = str(days_input).strip()
+        if not raw:
+            return False, "Duration cannot be empty.", None
+        if raw.startswith("-"):
+            return False, "Duration must be a positive whole number of days greater than zero.", None
+        if not re.match(r"^\+?\d+$", raw):
+            return False, "Invalid duration. Duration must be a positive whole number of days (e.g. 30).", None
+        try:
+            days_val = int(raw)
+        except ValueError:
+            return False, "Invalid duration. Duration must be a positive whole integer.", None
+        if days_val <= 0:
+            return False, "Duration must be greater than zero days.", None
+        return True, f"{days_val} Days", days_val
+
+    @staticmethod
+    def extract_price_inr(price_str: Any) -> str:
+        """Return clean ₹ price string (e.g. '₹35') for display."""
+        if price_str is None:
+            return "₹35"
+        raw = str(price_str).strip()
+        m = re.search(r"(\d+(?:\.\d{1,2})?)", raw)
+        if not m:
+            return raw if raw.startswith("₹") else f"₹{raw}"
+        return f"₹{m.group(1)}"
 
     async def initialize(self, default_group_id=None, default_channel1_id=None, default_channel2_id=None):
         """Initialize default destinations (1 private group, 2 private channels) and load from DB."""
-        # Initial default destinations as requested in PRD
-        if default_group_id:
-            self._destinations["dest_group1"] = {
-                "id": "dest_group1",
-                "name": "VIP Discussion Group",
-                "chat_id": int(default_group_id),
-                "type": "group",
-                "status": "active",
-                "created_at": datetime.now(IST),
-            }
-        if default_channel1_id:
-            self._destinations["dest_channel1"] = {
-                "id": "dest_channel1",
-                "name": "VIP Movies Channel",
-                "chat_id": int(default_channel1_id),
-                "type": "channel",
-                "status": "active",
-                "created_at": datetime.now(IST),
-            }
-        if default_channel2_id:
-            self._destinations["dest_channel2"] = {
-                "id": "dest_channel2",
-                "name": "VIP Series Channel",
-                "chat_id": int(default_channel2_id),
-                "type": "channel",
-                "status": "active",
-                "created_at": datetime.now(IST),
-            }
-
-        # Default plans mapped to destinations
-        # Every VIP plan includes all three configured channel destinations.
-        # Only the price differs between plans; prices are admin-configurable
-        # via /vip_set_price and persisted in the destination_plans collection.
-        self._plans = {
-            "silver": {
-                "id": "silver",
-                "name": "Silver VIP",
-                "destinations": ["dest_group1", "dest_channel1", "dest_channel2"],
-                "price": "₹35/month",
-                "duration_days": 30,
-            },
-            "gold": {
-                "id": "gold",
-                "name": "Gold VIP",
-                "destinations": ["dest_group1", "dest_channel1", "dest_channel2"],
-                "price": "₹35/month",
-                "duration_days": 30,
-            },
-            "vip": {
-                "id": "vip",
-                "name": "Diamond VIP",
-                "destinations": ["dest_group1", "dest_channel1", "dest_channel2"],
-                "price": "₹35/month",
-                "duration_days": 30,
-            },
-        }
+        self._plans = {}
+        self._seed_default_destinations_and_plans(
+            default_group_id=default_group_id,
+            default_channel1_id=default_channel1_id,
+            default_channel2_id=default_channel2_id,
+        )
 
         # Load persisted from DB if available
         if self.db is not None:
             try:
                 dest_col = self.db["destinations"]
                 async for d in dest_col.find():
-                    self._destinations[d["id"]] = d
+                    did = d.get("id")
+                    if not did:
+                        continue
+                    # Preserve fixed destination names for the 3 core VIP destinations
+                    fixed_names = {k: name for k, name, _ in FIXED_VIP_DESTINATION_META}
+                    if did in fixed_names:
+                        d["name"] = fixed_names[did]
+                    self._destinations[did] = d
 
                 plans_col = self.db["destination_plans"]
+                migrated_legacy_vip = False
+                loaded_plans: Dict[str, dict] = {}
                 async for p in plans_col.find():
-                    if self._is_valid_plan(p):
-                        self._plans[p["id"]] = p
+                    raw_id = p.get("id")
+                    canonical_id = self.normalize_plan_id(raw_id, allow_legacy_alias=True)
+                    if canonical_id:
+                        # If both 'vip' and 'diamond' exist in DB, prefer explicit 'diamond' record
+                        if raw_id == "vip" and "diamond" in loaded_plans:
+                            migrated_legacy_vip = True
+                            continue
+                        p = dict(p)
+                        p["id"] = canonical_id
+                        p["name"] = CANONICAL_VIP_PLAN_NAMES[canonical_id]
+                        # Permanent requirement: always enforce the fixed three destinations
+                        p["destinations"] = list(FIXED_VIP_DESTINATIONS)
+                        if self._is_valid_plan(p):
+                            loaded_plans[canonical_id] = p
+                            if raw_id == "vip":
+                                migrated_legacy_vip = True
+                        else:
+                            logger.warning(f"Skipping invalid canonical plan record from DB: {raw_id}")
                     else:
-                        logger.warning(f"Skipping invalid plan record from DB: {p.get('id', 'unknown')}")
+                        if self._is_valid_plan(p):
+                            loaded_plans[raw_id] = p
+                        else:
+                            logger.warning(f"Skipping invalid plan record from DB: {raw_id}")
+
+                for cid, pdata in loaded_plans.items():
+                    self._plans[cid] = pdata
+
+                # Ensure all 3 canonical plans have fixed destinations enforced
+                for cid in CANONICAL_VIP_PLAN_IDS:
+                    if cid in self._plans:
+                        self._plans[cid]["id"] = cid
+                        self._plans[cid]["name"] = CANONICAL_VIP_PLAN_NAMES[cid]
+                        self._plans[cid]["destinations"] = list(FIXED_VIP_DESTINATIONS)
+
+                if migrated_legacy_vip and "diamond" in self._plans:
+                    try:
+                        diamond_doc = {
+                            k: v for k, v in self._plans["diamond"].items() if k != "_id"
+                        }
+                        await plans_col.update_one(
+                            {"id": "diamond"},
+                            {"$set": diamond_doc},
+                            upsert=True,
+                        )
+                        await plans_col.delete_one({"id": "vip"})
+                    except Exception as mig_err:
+                        logger.warning(f"Could not finalize legacy vip->diamond plan migration: {mig_err}")
             except Exception as e:
                 logger.warning(f"Could not load destinations from DB: {e}")
 
@@ -146,6 +311,14 @@ class DestinationManager:
 
     def get_all_destinations(self) -> List[dict]:
         return list(self._destinations.values())
+
+    def get_fixed_destination_names(self) -> List[str]:
+        """Return the display names of the permanent fixed three VIP destinations."""
+        names = []
+        for dest_id, default_name, _ in FIXED_VIP_DESTINATION_META:
+            dest = self._destinations.get(dest_id)
+            names.append(dest.get("name", default_name) if dest else default_name)
+        return names
 
     async def add_destination(self, dest_id: str, name: str, chat_id: int, dest_type: str) -> Tuple[bool, str]:
         """Add a new destination."""
@@ -197,7 +370,14 @@ class DestinationManager:
         return True, f"Destination '{dest['name']}' status set to {new_status}."
 
     def get_plan(self, plan_id: str) -> Optional[dict]:
-        return self._plans.get(plan_id)
+        if not plan_id or not isinstance(plan_id, str):
+            return None
+        canonical = self.normalize_plan_id(plan_id, allow_legacy_alias=True)
+        if canonical and canonical in self._plans:
+            plan = self._plans[canonical]
+            plan["destinations"] = list(FIXED_VIP_DESTINATIONS)
+            return plan
+        return self._plans.get(plan_id.strip().lower())
 
     @staticmethod
     def _is_valid_plan(plan: dict) -> bool:
@@ -215,20 +395,53 @@ class DestinationManager:
             return False
         if not isinstance(destinations, list) or len(destinations) == 0:
             return False
-        if not isinstance(duration, int) or duration <= 0:
+        if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
             return False
         if not price or not isinstance(price, str) or not price.strip():
+            return False
+        ok_price, _, _ = DestinationManager.validate_and_normalize_price(price)
+        if not ok_price:
             return False
         return True
 
     def get_all_plans(self) -> List[dict]:
-        return [p for p in self._plans.values() if self._is_valid_plan(p)]
+        ordered: List[dict] = []
+        seen = set()
+        for cid in CANONICAL_VIP_PLAN_IDS:
+            p = self._plans.get(cid)
+            if p and self._is_valid_plan(p):
+                p["destinations"] = list(FIXED_VIP_DESTINATIONS)
+                ordered.append(p)
+                seen.add(cid)
+        for pid, p in self._plans.items():
+            if pid not in seen and self._is_valid_plan(p):
+                ordered.append(p)
+        return ordered
 
     def list_destinations(self) -> List[dict]:
         return self.get_all_destinations()
 
     def list_plans(self) -> List[dict]:
         return self.get_all_plans()
+
+    def get_audit_log(self) -> List[dict]:
+        return list(self._audit_log)
+
+    def set_admin_edit_session(self, admin_id: int, plan_id: str, mode: str, chat_id: Optional[int] = None, message_id: Optional[int] = None):
+        """Track interactive admin panel edit prompt state for an admin."""
+        self._pending_admin_edits[int(admin_id)] = {
+            "plan_id": plan_id,
+            "mode": mode,  # 'price', 'days', or 'both'
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "created_at": datetime.now(IST),
+        }
+
+    def get_admin_edit_session(self, admin_id: int) -> Optional[dict]:
+        return self._pending_admin_edits.get(int(admin_id))
+
+    def clear_admin_edit_session(self, admin_id: int):
+        self._pending_admin_edits.pop(int(admin_id), None)
 
     async def add_plan(self, plan_id: str, name: str, destination_ids: List[str], duration_days: int = 30, price: str = "") -> Tuple[bool, str]:
         if not plan_id or not plan_id.strip():
@@ -237,32 +450,41 @@ class DestinationManager:
             return False, "plan name cannot be empty."
         if not destination_ids or not isinstance(destination_ids, list):
             return False, "destination_ids must be a non-empty list."
-        try:
-            duration_days = int(duration_days)
-        except (TypeError, ValueError):
-            return False, "duration_days must be a positive integer."
-        if duration_days <= 0:
-            return False, "duration_days must be greater than zero."
-        if not price or not price.strip():
-            return False, "price cannot be empty."
+        ok_days, days_err, days_val = self.validate_and_normalize_days(duration_days)
+        if not ok_days or days_val is None:
+            return False, days_err
+        ok_price, formatted_price, price_val = self.validate_and_normalize_price(price)
+        if not ok_price:
+            return False, formatted_price
+
+        raw_pid = plan_id.strip().lower()
+        canonical_id = self.normalize_plan_id(raw_pid, allow_legacy_alias=True)
+        final_pid = canonical_id or raw_pid
+        final_name = CANONICAL_VIP_PLAN_NAMES.get(final_pid, name.strip())
+        # Canonical VIP plans always include the fixed three destinations
+        if final_pid in CANONICAL_VIP_PLAN_IDS:
+            final_dests = list(FIXED_VIP_DESTINATIONS)
+        else:
+            final_dests = [d.strip() for d in destination_ids if d.strip()]
 
         record = {
-            "id": plan_id.strip(),
-            "name": name.strip(),
-            "destinations": [d.strip() for d in destination_ids if d.strip()],
-            "duration_days": duration_days,
-            "price": price.strip(),
+            "id": final_pid,
+            "name": final_name,
+            "destinations": final_dests,
+            "duration_days": days_val,
+            "price": price.strip() if raw_pid not in CANONICAL_VIP_PLAN_IDS else formatted_price,
+            "price_inr": int(price_val) if price_val and price_val.is_integer() else price_val,
             "created_at": datetime.now(IST),
         }
-        self._plans[plan_id.strip()] = record
+        self._plans[final_pid] = record
         if self.db is not None:
             try:
                 await self.db["destination_plans"].update_one(
-                    {"id": plan_id}, {"$set": record}, upsert=True
+                    {"id": final_pid}, {"$set": record}, upsert=True
                 )
             except Exception as e:
                 logger.error(f"Failed to persist plan: {e}")
-        return True, f"Plan '{name}' configured successfully."
+        return True, f"Plan '{final_name}' configured successfully."
 
     async def remove_plan(self, plan_id: str) -> Tuple[bool, str]:
         if plan_id not in self._plans:
@@ -275,39 +497,117 @@ class DestinationManager:
                 pass
         return True, f"Plan '{p['name']}' removed."
 
-    async def set_plan_price(self, plan_id: str, price: str) -> Tuple[bool, str]:
-        """Update a plan's price. Persisted to DB so it survives restarts."""
-        if plan_id not in self._plans:
-            return False, f"Plan '{plan_id}' not found."
-        if not price or not price.strip():
-            return False, "Price cannot be empty."
-
-        # Validate price: reject negative, zero, or malformed amounts
-        import re as _re
-        price_clean = price.strip()
-        if price_clean.startswith("-"):
-            return False, "Price must be greater than zero."
-        price_digits = _re.sub(r"[^\d.]", "", price_clean)
-        if not price_digits:
-            return False, "Invalid price. Amount must contain a numeric value."
-        try:
-            price_val = float(price_digits)
-        except ValueError:
-            return False, "Invalid price. Could not parse amount."
-        if price_val <= 0:
-            return False, "Price must be greater than zero."
-
-        self._plans[plan_id]["price"] = price.strip()
-        self._plans[plan_id]["updated_at"] = datetime.now(IST)
-        if self.db is not None:
-            try:
-                await self.db["destination_plans"].update_one(
-                    {"id": plan_id}, {"$set": {"price": price.strip(), "updated_at": datetime.now(IST)}}
+    async def set_plan_config(
+        self,
+        plan_id: str,
+        price: Any = None,
+        duration_days: Any = None,
+        admin_id: Optional[int] = None,
+    ) -> Tuple[bool, str]:
+        """Atomically update a VIP plan's price, duration_days, or both.
+        
+        Strictly preserves the fixed three VIP destinations and logs changes.
+        """
+        async with self._lock:
+            canonical_id = self.normalize_plan_id(plan_id, allow_legacy_alias=True)
+            if not canonical_id or canonical_id not in self._plans:
+                return (
+                    False,
+                    f"Invalid plan '{plan_id}'. Plan must be silver, gold, or diamond.",
                 )
-            except Exception as e:
-                logger.error(f"Failed to persist plan price: {e}")
-                return False, f"Price updated in memory but DB persist failed: {e}"
-        return True, f"Plan '{plan_id}' price set to {price.strip()}."
+
+            if price is None and duration_days is None:
+                return False, "At least one of price or duration_days must be provided."
+
+            plan = self._plans[canonical_id]
+            old_price = plan.get("price", "₹35")
+            old_days = plan.get("duration_days", 30)
+            new_price = old_price
+            new_price_val = plan.get("price_inr", 35)
+            new_days = old_days
+
+            if price is not None:
+                ok_price, norm_price_or_err, price_val = self.validate_and_normalize_price(price)
+                if not ok_price:
+                    return False, norm_price_or_err
+                new_price = norm_price_or_err
+                new_price_val = int(price_val) if price_val is not None and price_val.is_integer() else price_val
+
+            if duration_days is not None:
+                ok_days, days_err, days_val = self.validate_and_normalize_days(duration_days)
+                if not ok_days or days_val is None:
+                    return False, days_err
+                new_days = days_val
+
+            now = datetime.now(IST)
+            plan["id"] = canonical_id
+            plan["name"] = CANONICAL_VIP_PLAN_NAMES.get(canonical_id, plan.get("name", canonical_id.title()))
+            plan["price"] = new_price
+            plan["price_inr"] = new_price_val
+            plan["duration_days"] = new_days
+            # Permanent requirement: never change the fixed three destinations
+            plan["destinations"] = list(FIXED_VIP_DESTINATIONS)
+            plan["updated_at"] = now
+            if admin_id is not None:
+                plan["updated_by"] = int(admin_id)
+
+            if self.db is not None:
+                try:
+                    persist_doc = {
+                        "id": canonical_id,
+                        "name": plan["name"],
+                        "price": plan["price"],
+                        "price_inr": plan["price_inr"],
+                        "duration_days": plan["duration_days"],
+                        "destinations": list(FIXED_VIP_DESTINATIONS),
+                        "updated_at": now,
+                    }
+                    if admin_id is not None:
+                        persist_doc["updated_by"] = int(admin_id)
+                    await self.db["destination_plans"].update_one(
+                        {"id": canonical_id},
+                        {"$set": persist_doc},
+                        upsert=True,
+                    )
+                    if canonical_id == "diamond":
+                        await self.db["destination_plans"].delete_one({"id": "vip"})
+                except Exception as e:
+                    logger.error(f"Failed to persist plan configuration: {e}")
+                    return False, f"Updated in memory but DB persistence failed: {e}"
+
+            audit_entry = {
+                "plan_id": canonical_id,
+                "plan_name": plan["name"],
+                "old_price": old_price,
+                "new_price": new_price,
+                "old_duration_days": old_days,
+                "new_duration_days": new_days,
+                "admin_id": int(admin_id) if admin_id is not None else None,
+                "timestamp": now,
+            }
+            self._audit_log.append(audit_entry)
+            logger.info(
+                "VIP plan updated: plan=%s old_price=%s new_price=%s old_days=%s new_days=%s admin_id=%s at=%s",
+                canonical_id,
+                old_price,
+                new_price,
+                old_days,
+                new_days,
+                admin_id,
+                now.isoformat(),
+            )
+            return (
+                True,
+                f"{plan['name']} updated: Price = {new_price}, Duration = {new_days} Days.",
+            )
+
+    async def set_plan_price(self, plan_id: str, price: Any, admin_id: Optional[int] = None) -> Tuple[bool, str]:
+        """Update a plan's price. Persisted to DB so it survives restarts."""
+        return await self.set_plan_config(plan_id=plan_id, price=price, duration_days=None, admin_id=admin_id)
+
+    async def set_plan_duration(self, plan_id: str, duration_days: Any, admin_id: Optional[int] = None) -> Tuple[bool, str]:
+        """Update a plan's duration in days. Persisted to DB so it survives restarts."""
+        return await self.set_plan_config(plan_id=plan_id, price=None, duration_days=duration_days, admin_id=admin_id)
 
     def set_db(self, db_client):
         self.db = db_client
@@ -345,7 +645,7 @@ class SubscriptionManager:
         self,
         user_id: int,
         plan_id: str,
-        duration_days: int,
+        duration_days: Optional[int] = None,
         admin_id: Optional[int] = None,
     ) -> Tuple[bool, str, dict]:
         """FR5 & FR7: Admin activates user ID + duration.
@@ -357,6 +657,12 @@ class SubscriptionManager:
         plan = self.dest_mgr.get_plan(plan_id)
         if not plan:
             return False, f"Plan '{plan_id}' does not exist.", {}
+
+        canonical_id = plan.get("id", plan_id)
+        if duration_days is None:
+            duration_days = int(plan.get("duration_days", 30))
+        else:
+            duration_days = int(duration_days)
 
         now = datetime.now(IST)
         existing = await self.get_user_subscription(user_id)
@@ -383,11 +689,18 @@ class SubscriptionManager:
             start_time = now
             expiry_time = now + timedelta(days=duration_days)
 
+        plan_destinations = (
+            list(FIXED_VIP_DESTINATIONS)
+            if canonical_id in CANONICAL_VIP_PLAN_IDS
+            else list(plan.get("destinations", FIXED_VIP_DESTINATIONS))
+        )
+
         sub_record = {
             "user_id": user_id,
-            "plan_id": plan_id,
+            "plan_id": canonical_id,
             "plan_name": plan.get("name"),
-            "destinations": list(plan.get("destinations", [])),
+            "duration_days": duration_days,
+            "destinations": plan_destinations,
             "status": "active",
             "start_time": start_time,
             "expiry_time": expiry_time,
@@ -413,6 +726,7 @@ class SubscriptionManager:
         msg = (
             f"VIP Subscription {'extended' if is_extension else 'activated'} for user {user_id}.\n"
             f"• Plan: {plan.get('name')}\n"
+            f"• Duration: {duration_days} Days\n"
             f"• Expiry: {expiry_str} (IST)"
         )
         return True, msg, sub_record
@@ -843,13 +1157,13 @@ def build_dest_plans_keyboard(plans: Optional[List[dict]] = None, owner_username
     for plan in plans:
         if not DestinationManager._is_valid_plan(plan):
             continue
-        pid = plan.get("id", "vip")
+        pid = plan.get("id", "diamond")
         pname = plan.get("name", pid.title())
         price = plan.get("price", "Contact Admin")
         days = plan.get("duration_days", 30)
         buttons.append([
             InlineKeyboardButton(
-                f"♛ 『 𝐁𝐔𝐘 {pname.upper()} — {price} 』",
+                f"♛ 『 𝐁𝐔𝐘 {pname.upper()} — {price} ({days}D) 』",
                 callback_data=f"pay_sel#group_premium#{pid}#{days}#{price}",
             )
         ])
@@ -863,6 +1177,182 @@ def build_dest_plans_keyboard(plans: Optional[List[dict]] = None, owner_username
     buttons.append([
         InlineKeyboardButton("♛ 『 𝐏𝐑𝐄𝐌𝐈𝐔𝐌 𝐇𝐔𝐁 』", callback_data="premium_hub"),
         InlineKeyboardButton("◁ 𝐁𝐀𝐂𝐊 𝐓𝐎 𝐇𝐎𝐌𝐄", callback_data="start"),
+    ])
+    return InlineKeyboardMarkup(buttons)
+
+
+def format_vip_prices_text(dest_mgr: DestinationManager) -> str:
+    """Format the /vip_prices admin command output showing all 3 plans, prices, durations, and fixed 3 destinations."""
+    plans = dest_mgr.list_plans()
+    fixed_dest_names = dest_mgr.get_fixed_destination_names()
+    lines = ["<b>💎 VIP PLAN PRICE &amp; DURATION MANAGER</b>\n"]
+    if not plans:
+        lines.append("<i>No VIP plans configured.</i>")
+    else:
+        for p in plans:
+            pid = p.get("id", "")
+            pname = p.get("name", pid.title())
+            price = DestinationManager.extract_price_inr(p.get("price", "₹35"))
+            raw_price = p.get("price", price)
+            days = p.get("duration_days", 30)
+            lines.append(
+                f"• <b>{pname}</b> (<code>{pid}</code>)\n"
+                f"  ├ <b>Price:</b> <code>{price}</code> ({raw_price})\n"
+                f"  ├ <b>Duration:</b> <code>{days} Days</code>\n"
+                f"  └ <b>Destinations:</b> <code>{', '.join(fixed_dest_names)}</code>\n"
+            )
+    lines.append("<b>Fixed Included Destinations (All Plans):</b>")
+    for idx, dn in enumerate(fixed_dest_names, 1):
+        lines.append(f"{idx}. <code>{dn}</code>")
+    lines.append(
+        "\n<b>Quick Admin Commands:</b>\n"
+        "• <code>/vip_prices</code>\n"
+        "• <code>/set_vip_price &lt;silver|gold|diamond&gt; &lt;price&gt;</code>\n"
+        "• <code>/set_vip_days &lt;silver|gold|diamond&gt; &lt;days&gt;</code>\n"
+        "• <code>/set_vip_plan &lt;silver|gold|diamond&gt; &lt;price&gt; &lt;days&gt;</code>"
+    )
+    return "\n".join(lines)
+
+
+def format_vip_plan_manager_text(
+    dest_mgr: DestinationManager,
+    selected_plan_id: Optional[str] = None,
+    status_notice: Optional[str] = None,
+) -> str:
+    """Format the interactive Admin Panel VIP Plan Manager view."""
+    fixed_dest_names = dest_mgr.get_fixed_destination_names()
+    lines = ["<b>♛ VIP PLAN PRICE &amp; DURATION MANAGER (ADMIN PANEL)</b>\n"]
+    if status_notice:
+        lines.append(f"<b>{status_notice}</b>\n")
+
+    if selected_plan_id:
+        plan = dest_mgr.get_plan(selected_plan_id)
+        if plan:
+            pid = plan.get("id", selected_plan_id)
+            pname = plan.get("name", pid.title())
+            price = DestinationManager.extract_price_inr(plan.get("price", "₹35"))
+            days = plan.get("duration_days", 30)
+            lines.extend([
+                f"<b>Selected Plan:</b> <b>{pname}</b> (<code>{pid}</code>)\n",
+                f"• <b>Current Price:</b> <code>{price}</code>",
+                f"• <b>Current Duration:</b> <code>{days} Days</code>",
+                "• <b>Fixed Included Destinations (Locked):</b>",
+            ])
+            for idx, dn in enumerate(fixed_dest_names, 1):
+                lines.append(f"  {idx}. <code>{dn}</code>")
+            lines.append(
+                "\n<i>Select an option below to edit price, edit duration, or save changes. "
+                "The three VIP destinations are permanently fixed for all plans.</i>"
+            )
+            return "\n".join(lines)
+
+    plans = dest_mgr.list_plans()
+    for p in plans:
+        pid = p.get("id", "")
+        pname = p.get("name", pid.title())
+        price = DestinationManager.extract_price_inr(p.get("price", "₹35"))
+        days = p.get("duration_days", 30)
+        lines.append(
+            f"• <b>{pname}</b> (<code>{pid}</code>)\n"
+            f"  ├ <b>Current Price:</b> <code>{price}</code>\n"
+            f"  ├ <b>Current Duration:</b> <code>{days} Days</code>\n"
+            f"  └ <b>Included Destinations:</b> <code>{', '.join(fixed_dest_names)}</code>\n"
+        )
+
+    lines.append("<b>Fixed Three Destinations (Included in Silver, Gold &amp; Diamond):</b>")
+    for idx, dn in enumerate(fixed_dest_names, 1):
+        lines.append(f"{idx}. <code>{dn}</code>")
+    lines.append("\n<i>Choose a plan or action below to edit price or duration:</i>")
+    return "\n".join(lines)
+
+
+def build_vip_plan_manager_keyboard(
+    dest_mgr: DestinationManager,
+    selected_plan_id: Optional[str] = None,
+) -> InlineKeyboardMarkup:
+    """Build the interactive Admin Panel keyboard for the VIP Plan Manager.
+    
+    Never exposes controls to remove or replace the fixed three destinations.
+    """
+    if selected_plan_id:
+        canonical_id = dest_mgr.normalize_plan_id(selected_plan_id) or selected_plan_id
+        plan = dest_mgr.get_plan(canonical_id) or {}
+        pname = plan.get("name", canonical_id.title())
+        price_str = DestinationManager.extract_price_inr(plan.get("price", "₹35"))
+        days = plan.get("duration_days", 30)
+        buttons = [
+            [
+                InlineKeyboardButton(
+                    f"✏️ Edit Price ({price_str})",
+                    callback_data=f"vip_mgr#prompt_price#{canonical_id}",
+                ),
+                InlineKeyboardButton(
+                    f"🗓️ Edit Duration ({days}d)",
+                    callback_data=f"vip_mgr#prompt_days#{canonical_id}",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    "⚡ Edit Price & Duration Together",
+                    callback_data=f"vip_mgr#prompt_both#{canonical_id}",
+                ),
+            ],
+            [
+                InlineKeyboardButton("₹35", callback_data=f"vip_mgr#set_price#{canonical_id}#35"),
+                InlineKeyboardButton("₹49", callback_data=f"vip_mgr#set_price#{canonical_id}#49"),
+                InlineKeyboardButton("₹99", callback_data=f"vip_mgr#set_price#{canonical_id}#99"),
+                InlineKeyboardButton("₹149", callback_data=f"vip_mgr#set_price#{canonical_id}#149"),
+            ],
+            [
+                InlineKeyboardButton("15 Days", callback_data=f"vip_mgr#set_days#{canonical_id}#15"),
+                InlineKeyboardButton("30 Days", callback_data=f"vip_mgr#set_days#{canonical_id}#30"),
+                InlineKeyboardButton("60 Days", callback_data=f"vip_mgr#set_days#{canonical_id}#60"),
+                InlineKeyboardButton("90 Days", callback_data=f"vip_mgr#set_days#{canonical_id}#90"),
+            ],
+            [
+                InlineKeyboardButton(
+                    f"💾 Save & View {pname}",
+                    callback_data=f"vip_mgr#save#{canonical_id}",
+                ),
+            ],
+            [
+                InlineKeyboardButton("◁ Back to All VIP Plans", callback_data="vip_mgr#main"),
+            ],
+        ]
+        return InlineKeyboardMarkup(buttons)
+
+    buttons = []
+    for cid in CANONICAL_VIP_PLAN_IDS:
+        p = dest_mgr.get_plan(cid)
+        if not p:
+            continue
+        pname = p.get("name", cid.title())
+        price_str = DestinationManager.extract_price_inr(p.get("price", "₹35"))
+        days = p.get("duration_days", 30)
+        buttons.append([
+            InlineKeyboardButton(
+                f"💎 {pname}: {price_str} / {days} Days",
+                callback_data=f"vip_mgr#plan#{cid}",
+            )
+        ])
+        buttons.append([
+            InlineKeyboardButton(
+                f"✏️ {cid.title()} Price",
+                callback_data=f"vip_mgr#prompt_price#{cid}",
+            ),
+            InlineKeyboardButton(
+                f"🗓️ {cid.title()} Days",
+                callback_data=f"vip_mgr#prompt_days#{cid}",
+            ),
+            InlineKeyboardButton(
+                f"⚡ Both",
+                callback_data=f"vip_mgr#prompt_both#{cid}",
+            ),
+        ])
+
+    buttons.append([
+        InlineKeyboardButton("🔄 Refresh Updated Values", callback_data="vip_mgr#main"),
+        InlineKeyboardButton("◁ Back to Admin Panel", callback_data="admic"),
     ])
     return InlineKeyboardMarkup(buttons)
 
@@ -902,10 +1392,11 @@ def format_my_plans_text(bot_plan: Optional[dict], dest_sub: Optional[dict], des
             if exp > now:
                 time_left = exp - now
                 days = time_left.days
+                hours, remainder = divmod(time_left.seconds, 3600)
                 plan_name = dest_sub.get("plan_name")
                 if not plan_name:
-                    pid = dest_sub.get("plan_id", "vip")
-                    plan_name = f"{pid.title()} VIP" if pid else "VIP Plan"
+                    pid = dest_sub.get("plan_id", "diamond")
+                    plan_name = CANONICAL_VIP_PLAN_NAMES.get(pid, f"{pid.title()} VIP" if pid else "VIP Plan")
                 dest_ids = dest_sub.get("destinations", [])
                 dest_names = [destinations.get(d, {}).get("name", d) for d in dest_ids]
                 lines.append(

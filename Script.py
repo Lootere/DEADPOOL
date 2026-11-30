@@ -313,6 +313,11 @@ Money heist S01E01
 • /disable_sponsor_button - disable sponsor button
 • /enable_sponsor_button - re-enable saved sponsor button
 • /notification - open the auto upload notification manager (Feature 46)
+• /vip_prices – View VIP plan prices and durations.
+• /set_vip_price – Change a VIP plan price.
+• /set_vip_days – Change a VIP plan duration.
+• /set_vip_plan – Change price and duration together.
+• /vip_panel – Open interactive VIP Plan Price & Duration Manager panel.
 """
     ADMIC_TEX2T = """
 👇 ᴄᴏᴍᴍᴀɴᴅꜱ ʟɪꜱᴛ ꜰᴏʀ ᴀᴅᴍɪɴꜱ 👇
@@ -342,6 +347,11 @@ Money heist S01E01
 • /dest_del &lt;dest_id&gt; - <code>ʀᴇᴍᴏᴠᴇ ᴠɪᴘ ᴅᴇsᴛɪɴᴀᴛɪᴏɴ</code>
 • /dest_toggle &lt;dest_id&gt; - <code>ᴇɴᴀʙʟᴇ / ᴅɪsᴀʙʟᴇ ᴅᴇsᴛɪɴᴀᴛɪᴏɴ</code>
 • /dest_test &lt;dest_id&gt; - <code>ᴛᴇsᴛ ʙᴏᴛ ᴘᴇʀᴍɪssɪᴏɴs ɪɴ ᴄʜᴀᴛ</code>
+• /vip_prices – View VIP plan prices and durations.
+• /set_vip_price – Change a VIP plan price.
+• /set_vip_days – Change a VIP plan duration.
+• /set_vip_plan – Change price and duration together.
+• /vip_panel – Open interactive VIP Plan Price & Duration Manager panel.
 • /vip_plan_list - <code>ʟɪsᴛ ᴠɪᴘ ᴅᴇsᴛɪɴᴀᴛɪᴏɴ ᴘʟᴀɴs</code>
 • /vip_plan_add &lt;id&gt; &lt;days&gt; &lt;dest_ids&gt; &lt;price&gt; &lt;name&gt; - <code>ᴄᴏɴғɪɢᴜʀᴇ ᴠɪᴘ ᴘʟᴀɴ</code>
 • /vip_add &lt;user_id&gt; &lt;plan_id&gt; &lt;days&gt; - <code>ᴀᴄᴛɪᴠᴀᴛᴇ ᴜsᴇʀ ᴠɪᴘ sᴜʙsᴄʀɪᴘᴛɪᴏɴ</code>

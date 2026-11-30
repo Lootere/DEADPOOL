@@ -96,6 +96,10 @@ MANAGER_COMMANDS = (
 ADMIN_COMMAND_MENU = [
     ("notification", "Open Feature 46 auto notification manager"),
     ("autonotif", "Feature 46 auto notification manager (alias)"),
+    ("vip_prices", "View VIP plan prices and durations."),
+    ("set_vip_price", "Change a VIP plan price."),
+    ("set_vip_days", "Change a VIP plan duration."),
+    ("set_vip_plan", "Change price and duration together."),
 ]
 
 

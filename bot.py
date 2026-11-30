@@ -40,8 +40,8 @@ from Lootere.utils.keepalive import ping_server
 from Lootere.utils.clients import initialize_clients
 from plugins.Dev_Feature.Premium import check_expired_premium
 
-ppath = "plugins/*.py"
-files = glob.glob(ppath)
+ppath = "plugins/**/*.py"
+files = sorted(glob.glob(ppath, recursive=True))
 LootereBot.start()
 loop = asyncio.get_event_loop()
 
@@ -53,16 +53,16 @@ async def start():
     LootereBot.username = bot_info.username
     await initialize_clients()
     for name in files:
-        with open(name) as a:
-            patt = Path(a.name)
-            plugin_name = patt.stem.replace(".py", "")
-            plugins_dir = Path(f"plugins/{plugin_name}.py")
-            import_path = "plugins.{}".format(plugin_name)
-            spec = importlib.util.spec_from_file_location(import_path, plugins_dir)
-            load = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(load)
-            sys.modules["plugins." + plugin_name] = load
-            print("All Files Imported => " + plugin_name)
+        patt = Path(name)
+        if patt.name.startswith("__"):
+            continue
+        rel_parts = patt.with_suffix("").parts
+        import_path = ".".join(rel_parts)
+        spec = importlib.util.spec_from_file_location(import_path, patt)
+        load = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(load)
+        sys.modules[import_path] = load
+        print("All Files Imported => " + import_path)
     try:
         notification_plugin = sys.modules.get("plugins.auto_notifications")
         if notification_plugin is not None:

@@ -1,8 +1,30 @@
 # This code has been modified by @Looteredev
 # Please do not remove this credit
 import logging
-from datetime import timedelta, datetime, time
-import pytz
+from datetime import timedelta, datetime, time, tzinfo
+try:
+    import pytz
+    IST = pytz.timezone("Asia/Kolkata")
+except ImportError:
+    class _SimpleIST(tzinfo):
+        def utcoffset(self, dt):
+            return timedelta(hours=5, minutes=30)
+        def dst(self, dt):
+            return timedelta(0)
+        def tzname(self, dt):
+            return "IST"
+        def localize(self, dt):
+            if dt is not None and getattr(dt, "tzinfo", None) is not None:
+                return dt
+            return dt.replace(tzinfo=self)
+
+    class _PytzStub:
+        @staticmethod
+        def timezone(_name):
+            return _SimpleIST()
+
+    pytz = _PytzStub()
+    IST = _SimpleIST()
 from Script import script
 from asyncio import sleep
 from info import ADMINS, PREMIUM_LOGS, OWNER_USER_NAME, PREMIUM_PIC
@@ -357,89 +379,461 @@ async def del_vip_plan_cmd(client, message):
     await message.reply_text(msg)
 
 
-@Client.on_message(filters.command("vip_prices") & filters.user(ADMINS))
+def _is_authorized_vip_admin(user_id) -> bool:
+    if user_id is None:
+        return False
+    return user_id in ADMINS or str(user_id) in {str(a) for a in ADMINS}
+
+
+def _vip_set_price_usage_text(error_reason: str = "") -> str:
+    header = f"<b>❌ {error_reason}</b>\n\n" if error_reason else ""
+    return (
+        f"{header}"
+        "<b>Usage:</b> <code>/set_vip_price &lt;plan&gt; &lt;price&gt;</code>\n\n"
+        "<b>Valid Plans:</b> <code>silver</code>, <code>gold</code>, <code>diamond</code>\n"
+        "<b>Examples:</b>\n"
+        "• <code>/set_vip_price silver 35</code>\n"
+        "• <code>/set_vip_price gold 49</code>\n"
+        "• <code>/set_vip_price diamond 99</code>"
+    )
+
+
+def _vip_set_days_usage_text(error_reason: str = "") -> str:
+    header = f"<b>❌ {error_reason}</b>\n\n" if error_reason else ""
+    return (
+        f"{header}"
+        "<b>Usage:</b> <code>/set_vip_days &lt;plan&gt; &lt;days&gt;</code>\n\n"
+        "<b>Valid Plans:</b> <code>silver</code>, <code>gold</code>, <code>diamond</code>\n"
+        "<b>Examples:</b>\n"
+        "• <code>/set_vip_days silver 30</code>\n"
+        "• <code>/set_vip_days gold 30</code>\n"
+        "• <code>/set_vip_days diamond 30</code>"
+    )
+
+
+def _vip_set_plan_usage_text(error_reason: str = "") -> str:
+    header = f"<b>❌ {error_reason}</b>\n\n" if error_reason else ""
+    return (
+        f"{header}"
+        "<b>Usage:</b> <code>/set_vip_plan PLAN PRICE DAYS</code>\n\n"
+        "<b>Valid Plans:</b> <code>silver</code>, <code>gold</code>, <code>diamond</code>\n"
+        "<b>Examples:</b>\n"
+        "• <code>/set_vip_plan silver 35 30</code>\n"
+        "• <code>/set_vip_plan gold 49 30</code>\n"
+        "• <code>/set_vip_plan diamond 99 30</code>"
+    )
+
+
+@Client.on_message(filters.command("vip_prices"))
 async def vip_prices_cmd(client, message):
-    from Lootere.utils.subscription_manager import subscription_manager
-    plans = subscription_manager.dest_mgr.list_plans()
-    destinations = subscription_manager.dest_mgr._destinations
-    if not plans:
-        return await message.reply_text("No VIP plans configured. Use /vip_plan_add.")
-    lines = ["<b>VIP PLAN PRICE MANAGER</b>\n"]
-    for p in plans:
-        lines.append(
-            f"• <b>{p.get('name')}</b>: <code>{p.get('price')}</code> / <code>{p.get('duration_days')} Days</code>"
-        )
-    dest_ids = []
-    for p in plans:
-        for d in p.get("destinations", []):
-            if d not in dest_ids:
-                dest_ids.append(d)
-    dest_names = [
-        destinations.get(d, {}).get("name", "VIP Destination") for d in dest_ids
-    ]
-    lines.append("\nIncluded destinations:")
-    for dn in dest_names:
-        lines.append(f"- {dn}")
-    await message.reply_text("\n".join(lines))
-
-
-@Client.on_message(filters.command("vip_set_price") & filters.user(ADMINS))
-async def set_vip_price_cmd(client, message):
-    from Lootere.utils.subscription_manager import subscription_manager
-    if len(message.command) != 3:
+    from Lootere.utils.subscription_manager import (
+        subscription_manager,
+        format_vip_prices_text,
+    )
+    uid = getattr(getattr(message, "from_user", None), "id", None)
+    if not _is_authorized_vip_admin(uid):
         return await message.reply_text(
-            "<b>Usage:</b> <code>/vip_set_price &lt;plan_id&gt; &lt;price&gt;</code>\n"
-            "<b>Example:</b> <code>/vip_set_price silver ₹49/month</code>\n"
-            "<b>Valid plans:</b> silver, gold, vip"
+            "⛔ <b>Unauthorized:</b> Only authorized bot admins can view or manage VIP plan prices."
         )
-    plan_id = message.command[1].strip().lower()
-    price = message.command[2].strip()
-    if not price:
-        return await message.reply_text("Price cannot be empty.")
 
-    # Validate plan exists
-    plan = subscription_manager.dest_mgr.get_plan(plan_id)
-    if not plan:
-        return await message.reply_text(f"Plan '{plan_id}' not found. Check /vip_plan_list.")
+    text = format_vip_prices_text(subscription_manager.dest_mgr)
+    buttons = InlineKeyboardMarkup([
+        [InlineKeyboardButton("💎 Open VIP Plan Manager Panel", callback_data="vip_mgr#main")]
+    ])
+    await message.reply_text(text, reply_markup=buttons)
 
-    old_price = plan.get("price", "N/A")
 
-    # Validate price: reject negative, zero, or malformed amounts
-    import re as _re
-    price_clean = price.strip()
-    if price_clean.startswith("-"):
-        return await message.reply_text("Price must be greater than zero.")
-    price_digits = _re.sub(r"[^\d.]", "", price_clean)
-    if not price_digits:
-        return await message.reply_text("Invalid price. Amount must contain a numeric value.")
-    try:
-        price_val = float(price_digits)
-    except ValueError:
-        return await message.reply_text("Invalid price. Could not parse amount.")
-    if price_val <= 0:
-        return await message.reply_text("Price must be greater than zero.")
+@Client.on_message(filters.command(["set_vip_price", "vip_set_price"]))
+async def set_vip_price_cmd(client, message):
+    from Lootere.utils.subscription_manager import (
+        subscription_manager,
+        CANONICAL_VIP_PLAN_IDS,
+    )
+    uid = getattr(getattr(message, "from_user", None), "id", None)
+    if not _is_authorized_vip_admin(uid):
+        return await message.reply_text(
+            "⛔ <b>Unauthorized:</b> Only authorized bot admins can modify VIP plan prices."
+        )
 
-    success, msg = await subscription_manager.dest_mgr.set_plan_price(plan_id, price)
-    if success:
-        # Log price change
-        try:
-            logger.info(
-                f"VIP price changed by admin {message.from_user.id}: "
-                f"plan={plan_id} old={old_price} new={price}"
+    cmd_parts = getattr(message, "command", None) or (message.text or "").split()
+    if len(cmd_parts) != 3:
+        return await message.reply_text(_vip_set_price_usage_text("Invalid command syntax."))
+
+    raw_plan = cmd_parts[1].strip().lower()
+    raw_price = cmd_parts[2].strip()
+
+    canonical_id = subscription_manager.dest_mgr.normalize_plan_id(raw_plan, allow_legacy_alias=False)
+    if not canonical_id or canonical_id not in CANONICAL_VIP_PLAN_IDS:
+        return await message.reply_text(
+            _vip_set_price_usage_text(
+                f"Invalid plan '{raw_plan}'. Plan must be silver, gold, or diamond."
             )
-        except Exception:
-            pass
-        await message.reply_text(
-            f"<b>✅ VIP Price Updated</b>\n\n"
-            f"• <b>Plan:</b> {plan.get('name')}\n"
-            f"• <b>Old Price:</b> <code>{old_price}</code>\n"
-            f"• <b>New Price:</b> <code>{price}</code>\n"
-            f"• <b>Duration:</b> <code>{plan.get('duration_days')} Days</code>\n\n"
-            f"New purchases will use the updated price. "
-            f"Pending payments retain their original price snapshot."
         )
+
+    plan = subscription_manager.dest_mgr.get_plan(canonical_id)
+    old_price = plan.get("price", "N/A") if plan else "N/A"
+
+    success, msg = await subscription_manager.dest_mgr.set_plan_price(
+        canonical_id, raw_price, admin_id=uid
+    )
+    if not success:
+        return await message.reply_text(_vip_set_price_usage_text(msg))
+
+    updated_plan = subscription_manager.dest_mgr.get_plan(canonical_id)
+    dest_names = subscription_manager.dest_mgr.get_fixed_destination_names()
+    await message.reply_text(
+        f"<b>✅ VIP Plan Price Updated</b>\n\n"
+        f"• <b>Plan:</b> {updated_plan.get('name')} (<code>{canonical_id}</code>)\n"
+        f"• <b>Old Price:</b> <code>{old_price}</code>\n"
+        f"• <b>New Price:</b> <code>{updated_plan.get('price')}</code>\n"
+        f"• <b>Duration:</b> <code>{updated_plan.get('duration_days')} Days</code>\n"
+        f"• <b>Included Destinations:</b> <code>{', '.join(dest_names)}</code>\n\n"
+        f"New purchases immediately use the updated price. "
+        f"Pending payments retain their original price snapshot."
+    )
+
+
+@Client.on_message(filters.command("set_vip_days"))
+async def set_vip_days_cmd(client, message):
+    from Lootere.utils.subscription_manager import (
+        subscription_manager,
+        CANONICAL_VIP_PLAN_IDS,
+    )
+    uid = getattr(getattr(message, "from_user", None), "id", None)
+    if not _is_authorized_vip_admin(uid):
+        return await message.reply_text(
+            "⛔ <b>Unauthorized:</b> Only authorized bot admins can modify VIP plan durations."
+        )
+
+    cmd_parts = getattr(message, "command", None) or (message.text or "").split()
+    if len(cmd_parts) != 3:
+        return await message.reply_text(_vip_set_days_usage_text("Invalid command syntax."))
+
+    raw_plan = cmd_parts[1].strip().lower()
+    raw_days = cmd_parts[2].strip()
+
+    canonical_id = subscription_manager.dest_mgr.normalize_plan_id(raw_plan, allow_legacy_alias=False)
+    if not canonical_id or canonical_id not in CANONICAL_VIP_PLAN_IDS:
+        return await message.reply_text(
+            _vip_set_days_usage_text(
+                f"Invalid plan '{raw_plan}'. Plan must be silver, gold, or diamond."
+            )
+        )
+
+    plan = subscription_manager.dest_mgr.get_plan(canonical_id)
+    old_days = plan.get("duration_days", 30) if plan else 30
+
+    success, msg = await subscription_manager.dest_mgr.set_plan_duration(
+        canonical_id, raw_days, admin_id=uid
+    )
+    if not success:
+        return await message.reply_text(_vip_set_days_usage_text(msg))
+
+    updated_plan = subscription_manager.dest_mgr.get_plan(canonical_id)
+    dest_names = subscription_manager.dest_mgr.get_fixed_destination_names()
+    await message.reply_text(
+        f"<b>✅ VIP Plan Duration Updated</b>\n\n"
+        f"• <b>Plan:</b> {updated_plan.get('name')} (<code>{canonical_id}</code>)\n"
+        f"• <b>Price:</b> <code>{updated_plan.get('price')}</code>\n"
+        f"• <b>Old Duration:</b> <code>{old_days} Days</code>\n"
+        f"• <b>New Duration:</b> <code>{updated_plan.get('duration_days')} Days</code>\n"
+        f"• <b>Included Destinations:</b> <code>{', '.join(dest_names)}</code>\n\n"
+        f"New purchases immediately use the updated duration. "
+        f"Pending payments retain their original duration snapshot."
+    )
+
+
+@Client.on_message(filters.command("set_vip_plan"))
+async def set_vip_plan_cmd(client, message):
+    from Lootere.utils.subscription_manager import (
+        subscription_manager,
+        CANONICAL_VIP_PLAN_IDS,
+    )
+    uid = getattr(getattr(message, "from_user", None), "id", None)
+    if not _is_authorized_vip_admin(uid):
+        return await message.reply_text(
+            "⛔ <b>Unauthorized:</b> Only authorized bot admins can modify VIP plans."
+        )
+
+    cmd_parts = getattr(message, "command", None) or (message.text or "").split()
+    if len(cmd_parts) != 4:
+        return await message.reply_text(_vip_set_plan_usage_text("Invalid command syntax."))
+
+    raw_plan = cmd_parts[1].strip().lower()
+    raw_price = cmd_parts[2].strip()
+    raw_days = cmd_parts[3].strip()
+
+    canonical_id = subscription_manager.dest_mgr.normalize_plan_id(raw_plan, allow_legacy_alias=False)
+    if not canonical_id or canonical_id not in CANONICAL_VIP_PLAN_IDS:
+        return await message.reply_text(
+            _vip_set_plan_usage_text(
+                f"Invalid plan '{raw_plan}'. Plan must be silver, gold, or diamond."
+            )
+        )
+
+    plan = subscription_manager.dest_mgr.get_plan(canonical_id)
+    old_price = plan.get("price", "N/A") if plan else "N/A"
+    old_days = plan.get("duration_days", 30) if plan else 30
+
+    success, msg = await subscription_manager.dest_mgr.set_plan_config(
+        canonical_id, price=raw_price, duration_days=raw_days, admin_id=uid
+    )
+    if not success:
+        return await message.reply_text(_vip_set_plan_usage_text(msg))
+
+    updated_plan = subscription_manager.dest_mgr.get_plan(canonical_id)
+    dest_names = subscription_manager.dest_mgr.get_fixed_destination_names()
+    await message.reply_text(
+        f"<b>✅ VIP Plan Price &amp; Duration Updated</b>\n\n"
+        f"• <b>Plan:</b> {updated_plan.get('name')} (<code>{canonical_id}</code>)\n"
+        f"• <b>Old Price:</b> <code>{old_price}</code> → <b>New Price:</b> <code>{updated_plan.get('price')}</code>\n"
+        f"• <b>Old Duration:</b> <code>{old_days} Days</code> → <b>New Duration:</b> <code>{updated_plan.get('duration_days')} Days</code>\n"
+        f"• <b>Included Destinations:</b> <code>{', '.join(dest_names)}</code>\n\n"
+        f"New purchases immediately use the updated price and duration."
+    )
+
+
+@Client.on_message(filters.command("vip_panel"))
+async def vip_panel_cmd(client, message):
+    from Lootere.utils.subscription_manager import (
+        subscription_manager,
+        format_vip_plan_manager_text,
+        build_vip_plan_manager_keyboard,
+    )
+    uid = getattr(getattr(message, "from_user", None), "id", None)
+    if not _is_authorized_vip_admin(uid):
+        return await message.reply_text(
+            "⛔ <b>Unauthorized:</b> Only authorized bot admins can access the VIP Plan Manager panel."
+        )
+    text = format_vip_plan_manager_text(subscription_manager.dest_mgr)
+    kb = build_vip_plan_manager_keyboard(subscription_manager.dest_mgr)
+    await message.reply_text(text, reply_markup=kb)
+
+
+async def handle_vip_plan_manager_callback(client, query):
+    """Handle all vip_mgr#* interactive Admin Panel callbacks."""
+    from Lootere.utils.subscription_manager import (
+        subscription_manager,
+        format_vip_plan_manager_text,
+        build_vip_plan_manager_keyboard,
+        CANONICAL_VIP_PLAN_IDS,
+    )
+    uid = getattr(getattr(query, "from_user", None), "id", None)
+    if not _is_authorized_vip_admin(uid):
+        return await query.answer(
+            "⛔ Unauthorized: Only authorized bot admins can manage VIP plans!",
+            show_alert=True,
+        )
+
+    data = query.data or ""
+    parts = data.split("#")
+    action = parts[1] if len(parts) > 1 else "main"
+    dest_mgr = subscription_manager.dest_mgr
+
+    async def _render_panel(text: str, reply_markup):
+        if hasattr(query, "message") and query.message:
+            if hasattr(query.message, "edit_text"):
+                try:
+                    await query.message.edit_text(text, reply_markup=reply_markup)
+                    return
+                except Exception:
+                    pass
+            if hasattr(query.message, "edit_caption"):
+                try:
+                    await query.message.edit_caption(caption=text, reply_markup=reply_markup)
+                    return
+                except Exception:
+                    pass
+            if hasattr(query.message, "reply_text"):
+                await query.message.reply_text(text, reply_markup=reply_markup)
+
+    if action == "main":
+        dest_mgr.clear_admin_edit_session(uid)
+        text = format_vip_plan_manager_text(dest_mgr)
+        kb = build_vip_plan_manager_keyboard(dest_mgr)
+        await _render_panel(text, kb)
+        await query.answer("VIP Plan Manager loaded.")
+        return
+
+    if action == "plan" and len(parts) >= 3:
+        plan_id = dest_mgr.normalize_plan_id(parts[2], allow_legacy_alias=False)
+        if not plan_id or plan_id not in CANONICAL_VIP_PLAN_IDS:
+            return await query.answer("Invalid VIP plan.", show_alert=True)
+        dest_mgr.clear_admin_edit_session(uid)
+        text = format_vip_plan_manager_text(dest_mgr, selected_plan_id=plan_id)
+        kb = build_vip_plan_manager_keyboard(dest_mgr, selected_plan_id=plan_id)
+        await _render_panel(text, kb)
+        await query.answer(f"Managing {plan_id.title()} VIP")
+        return
+
+    if action == "set_price" and len(parts) >= 4:
+        plan_id = dest_mgr.normalize_plan_id(parts[2], allow_legacy_alias=False)
+        new_price = parts[3]
+        ok, msg = await dest_mgr.set_plan_price(plan_id, new_price, admin_id=uid)
+        if not ok:
+            return await query.answer(msg, show_alert=True)
+        dest_mgr.clear_admin_edit_session(uid)
+        text = format_vip_plan_manager_text(
+            dest_mgr,
+            selected_plan_id=plan_id,
+            status_notice=f"✅ {msg}",
+        )
+        kb = build_vip_plan_manager_keyboard(dest_mgr, selected_plan_id=plan_id)
+        await _render_panel(text, kb)
+        await query.answer(msg)
+        return
+
+    if action == "set_days" and len(parts) >= 4:
+        plan_id = dest_mgr.normalize_plan_id(parts[2], allow_legacy_alias=False)
+        new_days = parts[3]
+        ok, msg = await dest_mgr.set_plan_duration(plan_id, new_days, admin_id=uid)
+        if not ok:
+            return await query.answer(msg, show_alert=True)
+        dest_mgr.clear_admin_edit_session(uid)
+        text = format_vip_plan_manager_text(
+            dest_mgr,
+            selected_plan_id=plan_id,
+            status_notice=f"✅ {msg}",
+        )
+        kb = build_vip_plan_manager_keyboard(dest_mgr, selected_plan_id=plan_id)
+        await _render_panel(text, kb)
+        await query.answer(msg)
+        return
+
+    if action in ("prompt_price", "prompt_days", "prompt_both") and len(parts) >= 3:
+        plan_id = dest_mgr.normalize_plan_id(parts[2], allow_legacy_alias=False)
+        if not plan_id or plan_id not in CANONICAL_VIP_PLAN_IDS:
+            return await query.answer("Invalid VIP plan.", show_alert=True)
+        mode_map = {
+            "prompt_price": "price",
+            "prompt_days": "days",
+            "prompt_both": "both",
+        }
+        mode = mode_map[action]
+        chat_id = getattr(getattr(query, "message", None), "chat", None)
+        chat_id_val = getattr(chat_id, "id", None)
+        msg_id_val = getattr(getattr(query, "message", None), "id", None)
+        dest_mgr.set_admin_edit_session(
+            admin_id=uid,
+            plan_id=plan_id,
+            mode=mode,
+            chat_id=chat_id_val,
+            message_id=msg_id_val,
+        )
+        plan = dest_mgr.get_plan(plan_id) or {}
+        pname = plan.get("name", plan_id.title())
+        if mode == "price":
+            prompt_notice = (
+                f"✏️ Send the new <b>Price in ₹</b> for <b>{pname}</b> (e.g. <code>35</code>, <code>49</code>, <code>99</code>) "
+                f"in this chat, or send /cancel to abort."
+            )
+        elif mode == "days":
+            prompt_notice = (
+                f"🗓️ Send the new <b>Duration in Days</b> for <b>{pname}</b> (e.g. <code>30</code>, <code>60</code>, <code>90</code>) "
+                f"in this chat, or send /cancel to abort."
+            )
+        else:
+            prompt_notice = (
+                f"⚡ Send <b>PRICE DAYS</b> together for <b>{pname}</b> (e.g. <code>49 30</code> or <code>99 60</code>) "
+                f"in this chat, or send /cancel to abort."
+            )
+        text = format_vip_plan_manager_text(
+            dest_mgr,
+            selected_plan_id=plan_id,
+            status_notice=prompt_notice,
+        )
+        kb = build_vip_plan_manager_keyboard(dest_mgr, selected_plan_id=plan_id)
+        await _render_panel(text, kb)
+        await query.answer(f"Send new {mode} for {pname} in chat!")
+        return
+
+    if action == "save" and len(parts) >= 3:
+        plan_id = dest_mgr.normalize_plan_id(parts[2], allow_legacy_alias=False)
+        dest_mgr.clear_admin_edit_session(uid)
+        plan = dest_mgr.get_plan(plan_id) if plan_id else None
+        notice = (
+            f"💾 Saved & Verified: {plan.get('name')} — {plan.get('price')} / {plan.get('duration_days')} Days"
+            if plan
+            else "💾 Changes Saved!"
+        )
+        text = format_vip_plan_manager_text(dest_mgr, status_notice=notice)
+        kb = build_vip_plan_manager_keyboard(dest_mgr)
+        await _render_panel(text, kb)
+        await query.answer("Changes saved and updated values loaded!")
+        return
+
+
+async def handle_vip_admin_edit_input(client, message) -> bool:
+    """Process text replies from an admin who clicked Edit Price / Edit Duration in the VIP Plan Manager panel.
+    
+    Returns True if the message was consumed by an active VIP Plan Manager edit session.
+    """
+    from Lootere.utils.subscription_manager import (
+        subscription_manager,
+        format_vip_plan_manager_text,
+        build_vip_plan_manager_keyboard,
+    )
+    uid = getattr(getattr(message, "from_user", None), "id", None)
+    if uid is None:
+        return False
+    dest_mgr = subscription_manager.dest_mgr
+    session = dest_mgr.get_admin_edit_session(uid)
+    if not session:
+        return False
+
+    if not _is_authorized_vip_admin(uid):
+        dest_mgr.clear_admin_edit_session(uid)
+        await message.reply_text("⛔ <b>Unauthorized:</b> Only authorized bot admins can modify VIP plans.")
+        return True
+
+    raw_text = (getattr(message, "text", None) or "").strip()
+    if not raw_text:
+        return False
+
+    if raw_text.lower() == "/cancel":
+        dest_mgr.clear_admin_edit_session(uid)
+        await message.reply_text("VIP Plan Manager edit cancelled.")
+        return True
+
+    # If the admin ran another slash command, clear edit session and let command run
+    if raw_text.startswith("/"):
+        dest_mgr.clear_admin_edit_session(uid)
+        return False
+
+    plan_id = session.get("plan_id", "silver")
+    mode = session.get("mode", "price")
+
+    if mode == "price":
+        ok, res_msg = await dest_mgr.set_plan_price(plan_id, raw_text, admin_id=uid)
+    elif mode == "days":
+        ok, res_msg = await dest_mgr.set_plan_duration(plan_id, raw_text, admin_id=uid)
     else:
-        await message.reply_text(msg)
+        tokens = raw_text.split()
+        if len(tokens) != 2:
+            await message.reply_text(
+                "<b>❌ Invalid input format.</b>\n"
+                "Please send <code>PRICE DAYS</code> separated by a space (e.g. <code>49 30</code>), or send /cancel."
+            )
+            return True
+        ok, res_msg = await dest_mgr.set_plan_config(
+            plan_id, price=tokens[0], duration_days=tokens[1], admin_id=uid
+        )
+
+    if not ok:
+        await message.reply_text(
+            f"<b>❌ {res_msg}</b>\nPlease enter a valid value or send /cancel."
+        )
+        return True
+
+    dest_mgr.clear_admin_edit_session(uid)
+    panel_text = format_vip_plan_manager_text(
+        dest_mgr,
+        selected_plan_id=plan_id,
+        status_notice=f"✅ {res_msg}",
+    )
+    panel_kb = build_vip_plan_manager_keyboard(dest_mgr, selected_plan_id=plan_id)
+    await message.reply_text(panel_text, reply_markup=panel_kb)
+    return True
 
 
 @Client.on_message(filters.command("vip_add") & filters.user(ADMINS))
@@ -711,13 +1105,16 @@ async def handle_payment_screenshot_upload(client, message):
 @Client.on_message(filters.private & filters.command("cancel"))
 async def cancel_payment_flow_cmd(client, message):
     from Lootere.utils.payment_manager import payment_manager
+    from Lootere.utils.subscription_manager import subscription_manager
     uid = message.from_user.id
     had_user = payment_manager.get_user_plan_selection(uid) is not None
     had_admin = payment_manager.get_admin_state(uid) is not None
+    had_vip_edit = subscription_manager.dest_mgr.get_admin_edit_session(uid) is not None
     payment_manager.clear_user_plan_selection(uid)
     payment_manager.clear_admin_state(uid)
-    if had_user or had_admin:
-        await message.reply_text("Active payment / review input flow has been cancelled.")
+    subscription_manager.dest_mgr.clear_admin_edit_session(uid)
+    if had_user or had_admin or had_vip_edit:
+        await message.reply_text("Active payment / admin edit flow has been cancelled.")
     else:
         await message.reply_text("No active payment flow to cancel.")
 
