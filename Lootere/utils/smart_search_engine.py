@@ -90,19 +90,19 @@ _INLINE_HANDLE_OR_URL_RE = re.compile(
 
 # Series Season/Episode patterns
 _SERIES_PATTERNS = (
-    # S21E01, S01.E02, S01_E02, S01 E02
+    # S21E01, S01.E02, S01_E02, S01 E02, S01EP02, S01 - Ep 02, S01E01-E08
     re.compile(
-        r"(?:^|[\s._+\-\[\(])S(?P<season>\d{1,2})[\s._+\-]*E(?P<episode>\d{1,3})(?=$|[\s._+\-\]\)])",
+        r"(?:^|[\s._+\-\[\(])S(?:eason)?[\s._+\-]*0*(?P<season>\d{1,2})[\s._+\-:;|]*(?:Episode|Ep\.?|E)[\s._+\-]*0*(?P<episode>\d{1,3})(?=$|[\s._+\-\]\)]|(?:to|and|&)[\s._+\-]*[eE]?\d)",
         flags=re.IGNORECASE,
     ),
     # E01 S21, E01.S21, Ep01 S02
     re.compile(
-        r"(?:^|[\s._+\-\[\(])(?:Episode|Ep|E)\s*0*(?P<episode>\d{1,3})[\s._+\-]*S(?:eason)?\s*0*(?P<season>\d{1,2})(?=$|[\s._+\-\]\)])",
+        r"(?:^|[\s._+\-\[\(])(?:Episode|Ep\.?|E)\s*0*(?P<episode>\d{1,3})[\s._+\-:;|]*S(?:eason)?\s*0*(?P<season>\d{1,2})(?=$|[\s._+\-\]\)])",
         flags=re.IGNORECASE,
     ),
     # Season 21 Episode 01
     re.compile(
-        r"(?:^|[\s._+\-\[\(])Season[\s._+\-]*0*(?P<season>\d{1,2})[\s._+\-]*(?:Episode|Ep|E)[\s._+\-]*0*(?P<episode>\d{1,3})(?=$|[\s._+\-\]\)])",
+        r"(?:^|[\s._+\-\[\(])Season[\s._+\-]*0*(?P<season>\d{1,2})[\s._+\-:;|]*(?:Episode|Ep\.?|E)[\s._+\-]*0*(?P<episode>\d{1,3})(?=$|[\s._+\-\]\)])",
         flags=re.IGNORECASE,
     ),
     # 1x02
@@ -118,7 +118,7 @@ _STANDALONE_SEASON_RE = re.compile(
 )
 
 _STANDALONE_EPISODE_RE = re.compile(
-    r"(?:^|[\s._+\-\[\(])(?:Episode[\s._+\-]*0*(?P<e_word>\d{1,3})|Ep[\s._+\-]*0*(?P<e_short>\d{1,3})|E(?P<e_code>\d{1,3}))(?=$|[\s._+\-\]\)])",
+    r"(?:^|[\s._+\-\[\(])(?:Episode[\s._+\-]*0*(?P<e_word>\d{1,3})|Ep\.?[\s._+\-]*0*(?P<e_short>\d{1,3})|E(?P<e_code>\d{1,3}))(?=$|[\s._+\-\]\)]|(?:to|and|&)[\s._+\-]*[eE]?\d)",
     flags=re.IGNORECASE,
 )
 

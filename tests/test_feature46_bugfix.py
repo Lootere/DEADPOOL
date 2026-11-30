@@ -106,6 +106,7 @@ class _Result:
 
 
 def _match(doc, query):
+    import re as _re
     for key, expected in (query or {}).items():
         actual = doc.get(key)
         if isinstance(expected, dict):
@@ -121,6 +122,8 @@ def _match(doc, query):
                 if op == "$gte" and not (actual is not None and actual >= value):
                     return False
                 if op == "$gt" and not (actual is not None and actual > value):
+                    return False
+                if op == "$regex" and not _re.search(str(value), str(actual or "")):
                     return False
         elif actual != expected:
             return False
@@ -191,9 +194,23 @@ class FakeCollection:
 
     def _apply(self, doc, update):
         for key, value in (update.get("$set") or {}).items():
-            doc[key] = value
+            if "." in key:
+                parts = key.split(".")
+                target = doc
+                for part in parts[:-1]:
+                    if not isinstance(target.get(part), dict):
+                        target[part] = {}
+                    target = target[part]
+                target[parts[-1]] = value
+            else:
+                doc[key] = value
         for key, value in (update.get("$setOnInsert") or {}).items():
             doc.setdefault(key, value)
+        for key, value in (update.get("$addToSet") or {}).items():
+            existing = list(doc.get(key) or [])
+            if value not in existing:
+                existing.append(value)
+            doc[key] = existing
 
     async def update_one(self, query, update, upsert=False):
         for doc in self.docs:
@@ -283,27 +300,65 @@ class FakeBot:
         self.failing_photos = {str(chat) for chat in failing_photos}
         self.messages = []
         self.photos = []
+        self.edits = []
+        self._msg_seq = 0
         self.username = "testbot"
+
+    def _next_msg_id(self):
+        self._msg_seq += 1
+        return self._msg_seq
 
     async def send_message(self, chat_id, text, **kwargs):
         if str(chat_id) in self.failing_messages:
             raise RuntimeError("chat unavailable")
-        self.messages.append({"chat_id": str(chat_id), "text": text, **kwargs})
+        msg_id = self._next_msg_id()
+        self.messages.append({"id": msg_id, "chat_id": str(chat_id), "text": text, **kwargs})
 
         class Message:
-            id = len(self.messages)
+            id = msg_id
 
         return Message()
 
     async def send_photo(self, chat_id, photo, caption, **kwargs):
         if str(chat_id) in self.failing_photos:
             raise RuntimeError("photo rejected")
-        self.photos.append({"chat_id": str(chat_id), "photo": photo, "caption": caption, **kwargs})
+        msg_id = self._next_msg_id()
+        self.photos.append({"id": msg_id, "chat_id": str(chat_id), "photo": photo, "caption": caption, **kwargs})
 
         class Message:
-            id = len(self.photos)
+            id = msg_id
 
         return Message()
+
+    async def edit_message_caption(self, chat_id, message_id, caption, **kwargs):
+        self.edits.append(
+            {
+                "kind": "caption",
+                "chat_id": str(chat_id),
+                "message_id": int(message_id),
+                "caption": caption,
+                **kwargs,
+            }
+        )
+        for photo in self.photos:
+            if photo["chat_id"] == str(chat_id) and photo["id"] == int(message_id):
+                photo["caption"] = caption
+                photo.update(kwargs)
+
+    async def edit_message_text(self, chat_id, message_id, text, **kwargs):
+        self.edits.append(
+            {
+                "kind": "text",
+                "chat_id": str(chat_id),
+                "message_id": int(message_id),
+                "text": text,
+                **kwargs,
+            }
+        )
+        for msg in self.messages:
+            if msg["chat_id"] == str(chat_id) and msg["id"] == int(message_id):
+                msg["text"] = text
+                msg.update(kwargs)
 
 
 class FakeClient:
@@ -1487,6 +1542,359 @@ class DeliveryWatchdogTests(unittest.IsolatedAsyncioTestCase):
             engine._lookup_cinemagoer = previous_legacy
             engine._poster_from_search_provider = previous_poster
         self.assertEqual(metadata["poster"], POSTER_URL)
+
+
+class MandatoryFeature46RegressionTests(unittest.IsolatedAsyncioTestCase):
+    """Covers all 10 mandatory regression scenarios from Section G of the audit."""
+
+    async def asyncSetUp(self):
+        self.db = FakeDatabase()
+        self.prev_db = engine._db_handle
+        self.prev_get_settings = engine.get_settings
+        self.prev_resolve = engine.resolve_metadata
+        self.prev_usable = engine._poster_usable
+        engine.set_database(self.db)
+        self.settings = dict(engine.DEFAULT_SETTINGS)
+        self.settings.update(
+            {
+                "enabled": True,
+                "channel_id": "-100111",
+                "channel_enabled": True,
+                "group_id": "-100222",
+                "group_enabled": False,
+                "button_url": "https://t.me/rkmovieszip_bot",
+                "batch_window_seconds": 0,
+                "movie_quiet_window_seconds": 0,
+                "series_quiet_window_seconds": 0,
+                "movie_quality_grouping": True,
+            }
+        )
+
+        async def fake_get_settings(force=False):
+            return dict(self.settings)
+
+        async def fake_usable(poster):
+            return bool(poster and poster.startswith("https://"))
+
+        engine.get_settings = fake_get_settings
+        engine._poster_usable = fake_usable
+
+    async def asyncTearDown(self):
+        engine.set_database(self.prev_db)
+        engine.get_settings = self.prev_get_settings
+        engine.resolve_metadata = self.prev_resolve
+        engine._poster_usable = self.prev_usable
+
+    async def test_1_movie_uploaded_in_480p_720p_1080p_creates_one_notification_and_edits(self):
+        async def resolve_jawan(event, settings):
+            return {
+                "title": "Jawan",
+                "year": "2023",
+                "rating": "7.0",
+                "genres": "Action, Thriller",
+                "runtime": "2h 49m",
+                "languages": "Hindi",
+                "director": "Atlee",
+                "cast": "Shah Rukh Khan, Nayanthara",
+                "plot": "A prison warden recruits inmates to commit outrageous crimes.",
+                "poster": "https://m.media-amazon.com/images/M/jawan_16x9.jpg",
+                "backdrop": "https://m.media-amazon.com/images/M/jawan_16x9.jpg",
+                "imdb_id": "tt15354916",
+                "kind": "movie",
+            }
+
+        engine.resolve_metadata = resolve_jawan
+        bot = FakeBot()
+
+        # First upload: 480p -> 1 notification sent
+        await engine.record_upload_event(FakeMedia("Jawan.2023.480p.Hindi.WEB-DL.mkv", unique="jw-480"))
+        await engine.process_once(bot)
+        self.assertEqual(len(bot.photos), 1)
+        self.assertIn("480p", bot.photos[0]["caption"])
+
+        # Subsequent uploads: 720p and 1080p -> edits existing message, never sends a second message
+        await engine.record_upload_event(FakeMedia("Jawan.2023.720p.Hindi.WEB-DL.mkv", unique="jw-720"))
+        await engine.record_upload_event(FakeMedia("Jawan.2023.1080p.Hindi.WEB-DL.mkv", unique="jw-1080"))
+        await engine.process_once(bot)
+
+        self.assertEqual(len(bot.photos), 1)
+        self.assertEqual(len(bot.messages), 0)
+        self.assertGreaterEqual(len(bot.edits), 1)
+        final_caption = bot.photos[0]["caption"]
+        self.assertIn("1080p, 720p, 480p", final_caption)
+
+    async def test_2_movie_uploaded_in_hindi_tamil_dual_audio_merges_into_one_notification(self):
+        async def resolve_leo(event, settings):
+            return {
+                "title": "Leo",
+                "year": "2023",
+                "rating": "7.2",
+                "genres": "Action, Crime",
+                "poster": "https://m.media-amazon.com/images/M/leo_16x9.jpg",
+                "imdb_id": "tt15654328",
+                "kind": "movie",
+            }
+
+        engine.resolve_metadata = resolve_leo
+        bot = FakeBot()
+
+        await engine.record_upload_event(FakeMedia("Leo.2023.720p.Hindi.WEB-DL.mkv", unique="leo-hi"))
+        await engine.process_once(bot)
+        self.assertEqual(len(bot.photos), 1)
+
+        await engine.record_upload_event(FakeMedia("Leo.2023.1080p.Tamil.WEB-DL.mkv", unique="leo-ta"))
+        await engine.record_upload_event(FakeMedia("Leo.2023.1080p.Hindi.English.Dual.Audio.mkv", unique="leo-dual"))
+        await engine.process_once(bot)
+
+        self.assertEqual(len(bot.photos), 1)
+        final_caption = bot.photos[0]["caption"]
+        self.assertIn("🗣 <b>LANGUAGE:</b> Hindi, Tamil, Dual Audio", final_caption)
+
+    async def test_3_two_different_movies_back_to_back_get_two_different_correct_posters(self):
+        async def resolve_by_title(event, settings):
+            title = (event.get("title") or "").lower()
+            if "jawan" in title:
+                return {
+                    "title": "Jawan",
+                    "year": "2023",
+                    "poster": "https://m.media-amazon.com/images/M/jawan_landscape.jpg",
+                    "imdb_id": "tt15354916",
+                    "kind": "movie",
+                }
+            return {
+                "title": "Animal",
+                "year": "2023",
+                "poster": "https://m.media-amazon.com/images/M/animal_landscape.jpg",
+                "imdb_id": "tt13751694",
+                "kind": "movie",
+            }
+
+        engine.resolve_metadata = resolve_by_title
+        bot = FakeBot()
+
+        await engine.record_upload_event(FakeMedia("Jawan.2023.1080p.Hindi.mkv", unique="m-jawan"))
+        await engine.record_upload_event(FakeMedia("Animal.2023.1080p.Hindi.mkv", unique="m-animal"))
+        await engine.process_once(bot)
+
+        self.assertEqual(len(bot.photos), 2)
+        posters = {p["photo"] for p in bot.photos}
+        self.assertEqual(
+            posters,
+            {
+                "https://m.media-amazon.com/images/M/jawan_landscape.jpg",
+                "https://m.media-amazon.com/images/M/animal_landscape.jpg",
+            },
+        )
+
+    async def test_4_series_s01e01_to_s01e09_sequential_produces_one_season_notification(self):
+        async def resolve_ashram(event, settings):
+            return {
+                "title": "Aashram",
+                "year": "2020",
+                "rating": "7.4",
+                "genres": "Crime, Drama, Mystery",
+                "languages": "Hindi",
+                "plot": "A duplicitous godman builds an empire on blind faith.",
+                "poster": "https://m.media-amazon.com/images/M/aashram_16x9.jpg",
+                "imdb_id": "tt12805346",
+                "kind": "tvSeries",
+            }
+
+        engine.resolve_metadata = resolve_ashram
+        bot = FakeBot()
+
+        # Upload E01 first and publish initial notification
+        await engine.record_upload_event(
+            FakeMedia("Ashram.2020.S01E01.720p.Hindi.WEB-DL.mkv", unique="ash-1")
+        )
+        await engine.process_once(bot)
+        self.assertEqual(len(bot.photos), 1)
+        self.assertIn("- Episode 01", bot.photos[0]["caption"])
+
+        # Upload E02..E09 sequentially across multiple worker cycles (including varied S01EP0X naming)
+        for ep in range(2, 10):
+            fname = (
+                f"Ashram.S01EP{ep:02d}.720p.Hindi.WEB-DL.mkv"
+                if ep % 2 == 0
+                else f"Ashram (2020) S01E{ep:02d} 720p Hindi.mkv"
+            )
+            await engine.record_upload_event(FakeMedia(fname, unique=f"ash-{ep}"))
+            await engine.process_once(bot)
+
+        # Still only 1 message ever created in channel; updated in place up to Episode 09
+        self.assertEqual(len(bot.photos), 1)
+        self.assertEqual(len(bot.messages), 0)
+        final_caption = bot.photos[0]["caption"]
+        self.assertIn("<b>New Series Episodes Added</b>", final_caption)
+        self.assertIn("<b>EPISODE TRACKER</b>\nSeason 01", final_caption)
+        for ep in range(1, 10):
+            self.assertIn(f"- Episode {ep:02d}", final_caption)
+        self.assertNotIn("- S01", final_caption)
+
+    async def test_5_series_episode_in_multiple_qualities_updates_same_notification(self):
+        async def resolve_farzi(event, settings):
+            return {
+                "title": "Farzi",
+                "year": "2023",
+                "rating": "8.4",
+                "genres": "Crime, Drama",
+                "poster": "https://m.media-amazon.com/images/M/farzi_16x9.jpg",
+                "imdb_id": "tt15477488",
+                "kind": "tvSeries",
+            }
+
+        engine.resolve_metadata = resolve_farzi
+        bot = FakeBot()
+
+        await engine.record_upload_event(FakeMedia("Farzi.S01E01.480p.Hindi.mkv", unique="fz-1-480"))
+        await engine.process_once(bot)
+        self.assertEqual(len(bot.photos), 1)
+
+        await engine.record_upload_event(FakeMedia("Farzi.S01E01.720p.Hindi.mkv", unique="fz-1-720"))
+        await engine.record_upload_event(FakeMedia("Farzi.S01E01.1080p.Hindi.mkv", unique="fz-1-1080"))
+        await engine.process_once(bot)
+
+        self.assertEqual(len(bot.photos), 1)
+        caption = bot.photos[0]["caption"]
+        self.assertEqual(caption.count("- Episode 01"), 1)
+        self.assertIn("480p, 720p, 1080p", caption)
+
+    async def test_6_duplicate_indexing_of_same_file_creates_no_new_notification_or_duplicate_line(self):
+        async def resolve_farzi(event, settings):
+            return {
+                "title": "Farzi",
+                "year": "2023",
+                "poster": "https://m.media-amazon.com/images/M/farzi_16x9.jpg",
+                "imdb_id": "tt15477488",
+                "kind": "tvSeries",
+            }
+
+        engine.resolve_metadata = resolve_farzi
+        bot = FakeBot()
+        media = FakeMedia("Farzi.S01E01.1080p.Hindi.mkv", unique="same-unique-id")
+
+        first = await engine.record_upload_event(media)
+        second = await engine.record_upload_event(media)
+        self.assertTrue(first)
+        self.assertFalse(second)
+
+        await engine.process_once(bot)
+        self.assertEqual(len(bot.photos), 1)
+        self.assertEqual(bot.photos[0]["caption"].count("- Episode 01"), 1)
+
+    async def test_7_missing_runtime_director_cast_rating_omitted_cleanly_without_empty_labels(self):
+        event = engine.build_event(FakeMedia("Mystery.Film.2024.1080p.Hindi.mkv", unique="mys-1"))
+        caption = engine.build_movie_caption(event, {}, self.settings)
+        self.assertIn("<b>New File Added</b>", caption)
+        self.assertIn("🍿 <b>TITLE:</b> Mystery Film [2024]", caption)
+        self.assertIn("🗣 <b>LANGUAGE:</b> Hindi", caption)
+        self.assertIn("✨ <b>QUALITY:</b> 1080p", caption)
+        for omitted in ("RATING:", "GENRES:", "RUNTIME:", "DIRECTOR:", "CAST:", "DESCRIPTION"):
+            self.assertNotIn(omitted, caption)
+        self.assertNotIn(",,", caption)
+        self.assertNotIn("\n\n\n", caption)
+
+    async def test_8_poster_lookup_fails_for_title_b_after_title_a_never_reuses_title_a_poster(self):
+        engine.resolve_metadata = self.prev_resolve
+        orig_pub = engine._lookup_public_imdb
+        orig_cin = engine._lookup_cinemagoer
+        orig_search = engine._poster_from_search_provider
+
+        async def fake_pub(event, settings):
+            if "jawan" in (event.get("title") or "").lower():
+                return {
+                    "title": "Jawan",
+                    "year": "2023",
+                    "poster": "https://m.media-amazon.com/images/M/jawan_16x9.jpg",
+                    "imdb_id": "tt15354916",
+                    "kind": "movie",
+                }, ""
+            return {}, "no search results"
+
+        async def fake_cin(event, settings):
+            return {}, "no match"
+
+        async def fake_search_poster(event, settings):
+            return ""
+
+        engine._lookup_public_imdb = fake_pub
+        engine._lookup_cinemagoer = fake_cin
+        engine._poster_from_search_provider = fake_search_poster
+        try:
+            bot = FakeBot()
+            await engine.record_upload_event(FakeMedia("Jawan.2023.1080p.Hindi.mkv", unique="t-a"))
+            await engine.record_upload_event(FakeMedia("ObscureTitleXYZ.2024.1080p.Hindi.mkv", unique="t-b"))
+            await engine.process_once(bot)
+        finally:
+            engine._lookup_public_imdb = orig_pub
+            engine._lookup_cinemagoer = orig_cin
+            engine._poster_from_search_provider = orig_search
+
+        # Title A sent as photo; Title B sent as clean text (0 poster contamination)
+        self.assertEqual(len(bot.photos), 1)
+        self.assertIn("Jawan", bot.photos[0]["caption"])
+        self.assertEqual(len(bot.messages), 1)
+        self.assertIn("ObscureTitleXYZ", bot.messages[0]["text"])
+
+    async def test_9_channel_and_group_both_enabled_maintain_independent_message_ids(self):
+        self.settings["group_enabled"] = True
+
+        async def resolve_jawan(event, settings):
+            return {
+                "title": "Jawan",
+                "year": "2023",
+                "poster": "https://m.media-amazon.com/images/M/jawan_16x9.jpg",
+                "imdb_id": "tt15354916",
+                "kind": "movie",
+            }
+
+        engine.resolve_metadata = resolve_jawan
+        bot = FakeBot()
+
+        await engine.record_upload_event(FakeMedia("Jawan.2023.720p.Hindi.mkv", unique="cg-1"))
+        await engine.process_once(bot)
+        self.assertEqual(len(bot.photos), 2)
+        channel_photo = next(p for p in bot.photos if p["chat_id"] == "-100111")
+        group_photo = next(p for p in bot.photos if p["chat_id"] == "-100222")
+        self.assertNotEqual(channel_photo["id"], group_photo["id"])
+
+        # Second quality variant arrives -> edits both channel and group by their respective message_ids
+        await engine.record_upload_event(FakeMedia("Jawan.2023.1080p.Hindi.mkv", unique="cg-2"))
+        await engine.process_once(bot)
+        self.assertEqual(len(bot.photos), 2)
+        edited_Targets = {(e["chat_id"], e["message_id"]) for e in bot.edits}
+        self.assertEqual(
+            edited_Targets,
+            {("-100111", channel_photo["id"]), ("-100222", group_photo["id"])},
+        )
+
+    async def test_10_buttons_only_get_file_and_update_channel_with_supported_styles(self):
+        from Lootere.utils.search_ui_style import classify_search_button, style_search_button
+
+        event = movie_event()
+        payload = engine.build_payload("owner", "movie", [event], {}, self.settings)
+        buttons = payload["buttons"]
+        self.assertEqual(len(buttons), 2)
+        self.assertEqual(buttons[0]["text"], "GET FILE")
+        self.assertEqual(buttons[1]["text"], "UPDATE CHANNEL")
+        self.assertEqual(buttons[1]["url"], "https://t.me/rkmovieszip")
+
+        markup = engine._build_markup(payload)
+        self.assertEqual(len(markup.inline_keyboard), 2)
+        self.assertEqual(len(markup.inline_keyboard[0]), 1)
+        self.assertEqual(len(markup.inline_keyboard[1]), 1)
+        self.assertEqual(markup.inline_keyboard[0][0].text, "GET FILE")
+        self.assertEqual(markup.inline_keyboard[1][0].text, "UPDATE CHANNEL")
+
+        # Verify Telegram Bot API styles: GET FILE -> primary (Blue), UPDATE CHANNEL -> success (Green)
+        cat_get = classify_search_button(text="GET FILE", url=buttons[0]["url"])
+        cat_upd = classify_search_button(text="UPDATE CHANNEL", url=buttons[1]["url"])
+        self.assertEqual(cat_get, "file")
+        self.assertEqual(cat_upd, "navigation")
+        styled_get = style_search_button(markup.inline_keyboard[0][0])
+        styled_upd = style_search_button(markup.inline_keyboard[1][0])
+        self.assertEqual(getattr(styled_get, "style", None), "primary")
+        self.assertEqual(getattr(styled_upd, "style", None), "success")
 
 
 if __name__ == "__main__":

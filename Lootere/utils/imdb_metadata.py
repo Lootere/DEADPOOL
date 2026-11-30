@@ -72,7 +72,7 @@ query Feature46Title($id: ID!) {
     runtime { seconds }
     spokenLanguages { spokenLanguages { text } }
     primaryImage { url width height }
-    images(first: 25) {
+    images(first: 50) {
       edges {
         node {
           url
@@ -247,9 +247,14 @@ def select_best_match(
         candidate_year = _as_year(candidate.get("year"))
         if wanted_year and candidate_year:
             difference = abs(wanted_year - candidate_year)
-            if difference > 1:
+            if difference == 0:
+                year_score = 1.0
+            elif difference == 1:
+                year_score = 0.6
+            elif category == "series" and candidate_year < wanted_year and (wanted_year - candidate_year) <= 15:
+                year_score = 0.45
+            else:
                 continue
-            year_score = 1.0 if difference == 0 else 0.6
         elif wanted_year and not candidate_year:
             year_score = 0.3
         else:
@@ -349,7 +354,7 @@ def _select_landscape_backdrop(node: Dict[str, Any]) -> Tuple[str, str]:
         if width <= 0 or height <= 0:
             continue
         ratio = width / height
-        if ratio < 1.45:
+        if ratio < 1.30:
             continue
         img_type = _clean(img.get("type")).lower()
         # Rank still_frame and publicity first, then other landscape images
@@ -364,7 +369,7 @@ def _select_landscape_backdrop(node: Dict[str, Any]) -> Tuple[str, str]:
         try:
             p_w = float(primary.get("width") or 0)
             p_h = float(primary.get("height") or 0)
-            if p_w > 0 and p_h > 0 and (p_w / p_h) >= 1.45:
+            if p_w > 0 and p_h > 0 and (p_w / p_h) >= 1.30:
                 candidates.append((0, abs((p_w / p_h) - (16.0 / 9.0)), primary_url))
         except (TypeError, ValueError):
             pass
@@ -494,15 +499,31 @@ def lookup_sync(
             return {}, "no details for IMDb id"
         return metadata, ""
 
-    query = _clean(" ".join(filter(None, [str(title or ""), str(_as_year(year) or "")])))
+    clean_title = _clean(str(title or ""))
+    year_val = _as_year(year)
+    query = _clean(" ".join(filter(None, [clean_title, str(year_val or "")])))
     try:
         candidates = search_titles(query, timeout=timeout)
     except MetadataLookupError as exc:
         return {}, str(exc)
+
+    match, reason = select_best_match(candidates, title, year, category) if candidates else (None, "no search results")
+    if not match and year_val and clean_title:
+        try:
+            fallback_candidates = search_titles(clean_title, timeout=timeout)
+        except MetadataLookupError:
+            fallback_candidates = []
+        if fallback_candidates:
+            seen_ids = {c.get("imdb_id") for c in candidates}
+            combined = list(candidates) + [
+                c for c in fallback_candidates if c.get("imdb_id") not in seen_ids
+            ]
+            match, reason = select_best_match(combined, title, year, category)
+            if not candidates:
+                candidates = fallback_candidates
+
     if not candidates:
         return {}, "no search results"
-
-    match, reason = select_best_match(candidates, title, year, category)
     if not match:
         return {}, reason or "no confident match"
     try:

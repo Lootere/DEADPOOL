@@ -332,7 +332,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                         <button type="button" class="tg-btn tg-btn-primary">GET FILE</button>
                     </div>
                     <div class="tg-kb-row">
-                        <button type="button" class="tg-btn tg-btn-danger">UPDATE CHANNEL (t.me/rkmovieszip)</button>
+                        <button type="button" class="tg-btn tg-btn-success">UPDATE CHANNEL (t.me/rkmovieszip)</button>
                     </div>
                 </div>
             </div>
@@ -368,7 +368,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                         <button type="button" class="tg-btn tg-btn-primary">GET FILE</button>
                     </div>
                     <div class="tg-kb-row">
-                        <button type="button" class="tg-btn tg-btn-danger">UPDATE CHANNEL (t.me/rkmovieszip)</button>
+                        <button type="button" class="tg-btn tg-btn-success">UPDATE CHANNEL (t.me/rkmovieszip)</button>
                     </div>
                 </div>
             </div>

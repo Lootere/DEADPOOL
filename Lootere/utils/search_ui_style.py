@@ -290,6 +290,9 @@ def classify_search_button(
     if _is_navigation_label(raw_text, norm_text):
         return "navigation"
 
+    if url_str and not cb and norm_text in ("update channel", "view all uploads"):
+        return "navigation"
+
     # -------------------------------------------------------------------------
     # D. Global Premium / VIP Buttons -> Blue ("primary" fallback)
     #    (Premium Hub, Buy Premium, Bot/VIP Plans, My Active Plans, Upload Proof)
