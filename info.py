@@ -125,7 +125,32 @@ AUTO_FFILTER = is_enabled((environ.get('AUTO_FFILTER', "True")), True)
 AUTO_DELETE = is_enabled((environ.get('AUTO_DELETE', "True")), True)
 PM_FILTER = is_enabled((environ.get('PM_FILTER', "True")), False)
 
-SINGLE_BUTTON = is_enabled((environ.get('SINGLE_BUTTON', "True")), True)
+def resolve_default_button_setting(env=None) -> bool:
+    """Resolve default search result `button` setting:
+    - False => BUTTON TYPE (inline file buttons) [DEFAULT]
+    - True  => TEXT TYPE (text-based smart search blocks)
+    """
+    source = environ if env is None else env
+    raw_mode = source.get("SEARCH_RESULT_TYPE", source.get("RESULT_TYPE", ""))
+    if raw_mode is not None and str(raw_mode).strip():
+        cleaned = str(raw_mode).strip().lower()
+        if cleaned in ("text", "text_type", "text type"):
+            return True
+        if cleaned in ("button", "button_type", "button type"):
+            return False
+        return False
+    raw_single = source.get("SINGLE_BUTTON")
+    if raw_single is not None and str(raw_single).strip():
+        cleaned_single = str(raw_single).strip().lower()
+        if cleaned_single in ("text", "text_type", "text type"):
+            return True
+        if cleaned_single in ("button", "button_type", "button type", "false", "0", "no", "n"):
+            return False
+    return False
+
+
+SEARCH_RESULT_TYPE = "TEXT" if resolve_default_button_setting(environ) else "BUTTON"
+SINGLE_BUTTON = resolve_default_button_setting(environ)
 CUSTOM_FILE_CAPTION = environ.get("CUSTOM_FILE_CAPTION", f"{script.CAPTION}")
 IMDB_TEMPLATE = environ.get("IMDB_TEMPLATE", f"{script.IMDB_TEMPLATE_TXT}")
 LONG_IMDB_DESCRIPTION = is_enabled(environ.get("LONG_IMDB_DESCRIPTION", "False"), False)

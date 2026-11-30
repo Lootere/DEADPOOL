@@ -22,7 +22,7 @@ from info import *
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, InputMediaPhoto, InputMediaVideo
 from pyrogram import Client, filters, enums
 from pyrogram.errors import FloodWait, UserIsBlocked, MessageNotModified, PeerIdInvalid
-from utils import get_size, is_subscribed, get_poster, temp, get_settings, save_group_settings, get_shortlink, get_stream_delivery_links, get_text, imdb, get_vip_lock_message, get_search_button_popup_message, get_flirty_interaction_message, is_resolution_locked, get_auto_delete_seconds, get_auto_delete_label, AUTO_DELETE_OPTIONS, get_sponsor_button, get_premium_plans, format_premium_plans, get_start_message, get_search_fuzzy_thresholds
+from utils import get_size, is_subscribed, get_poster, temp, get_settings, save_group_settings, get_shortlink, get_stream_delivery_links, get_text, imdb, get_vip_lock_message, get_search_button_popup_message, get_flirty_interaction_message, is_resolution_locked, get_auto_delete_seconds, get_auto_delete_label, AUTO_DELETE_OPTIONS, get_sponsor_button, get_premium_plans, format_premium_plans, get_start_message, get_search_fuzzy_thresholds, is_text_result_mode, normalize_button_mode
 from database.users_chats_db import db
 from database.Lootere_reffer import sdb
 from database.ia_filterdb import Media, get_file_details, get_search_results, get_bad_files, get_search_suggestions
@@ -181,7 +181,7 @@ def _build_search_keyboard(
     files, user_id, key, next_offset, total_results, settings, sponsor_button=None
 ):
     buttons = []
-    if not settings.get("button", SINGLE_BUTTON):
+    if not is_text_result_mode(settings):
         buttons.extend([
             [InlineKeyboardButton(
                 text=format_file_result_button(file.file_name, file.file_size),
@@ -225,7 +225,7 @@ async def _update_search_results_message(
 ):
     styled_buttons = apply_search_keyboard_style(buttons)
     markup = InlineKeyboardMarkup(styled_buttons)
-    if settings.get("button", SINGLE_BUTTON):
+    if is_text_result_mode(settings):
         if caption is None:
             caption = await get_text(settings, "0.00", files, query, total_results, search)
         if query.message.photo:
@@ -485,7 +485,7 @@ async def next_page(bot, query):
         settings = await get_settings(query.message.chat.id)
         temp.GETALL[key] = files
         temp.CHAT[query.from_user.id] = query.message.chat.id
-        if not settings['button']:
+        if not is_text_result_mode(settings):
             btn = [
                 [
                     InlineKeyboardButton(
@@ -588,13 +588,16 @@ async def next_page(bot, query):
                     ],
                 )
         btn = apply_search_keyboard_style(btn)
-        if settings.get("button", SINGLE_BUTTON):
+        if is_text_result_mode(settings):
             cur_time = datetime.now(pytz.timezone('Asia/Kolkata')).time()
             time_difference = timedelta(hours=cur_time.hour, minutes=cur_time.minute, seconds=(cur_time.second+(cur_time.microsecond/1000000))) - timedelta(hours=curr_time.hour, minutes=curr_time.minute, seconds=(curr_time.second+(curr_time.microsecond/1000000)))
             remaining_seconds = "{:.2f}".format(time_difference.total_seconds())
             cap = await get_text(settings, remaining_seconds, files, query, total, search)
             try:
-                await query.message.edit_text(text=cap, reply_markup=InlineKeyboardMarkup(btn))
+                if getattr(query.message, "photo", None):
+                    await query.message.edit_caption(caption=cap, reply_markup=InlineKeyboardMarkup(btn))
+                else:
+                    await query.message.edit_text(text=cap, reply_markup=InlineKeyboardMarkup(btn))
                 await sync_bot_api_reply_markup(query.message.chat.id, query.message.id, btn)
             except MessageNotModified:
                 pass
@@ -636,7 +639,7 @@ async def language_check(bot, query):
             BUTTONS[key] = movie
             temp.GETALL[key] = files
             temp.CHAT[query.from_user.id] = query.message.chat.id
-            if not settings['button']:
+            if not is_text_result_mode(settings):
                 btn = [
                     [
                         InlineKeyboardButton(
@@ -694,7 +697,7 @@ async def language_check(bot, query):
                     [InlineKeyboardButton(text="𝐍𝐎 𝐌𝐎𝐑𝐄 𝐏𝐀𝐆𝐄𝐒 𝐀𝐕𝐀𝐈𝐋𝐀𝐁𝐋𝐄",callback_data="pages")]
                 )
             btn = apply_search_keyboard_style(btn)
-            if settings.get("button", SINGLE_BUTTON):
+            if is_text_result_mode(settings):
                 cur_time = datetime.now(pytz.timezone('Asia/Kolkata')).time()
                 time_difference = timedelta(hours=cur_time.hour, minutes=cur_time.minute, seconds=(cur_time.second+(cur_time.microsecond/1000000))) - timedelta(hours=curr_time.hour, minutes=curr_time.minute, seconds=(curr_time.second+(curr_time.microsecond/1000000)))
                 remaining_seconds = "{:.2f}".format(time_difference.total_seconds())
@@ -886,7 +889,7 @@ async def quality_check(bot, query):
             BUTTONS[key] = movie
             temp.GETALL[key] = files
             temp.CHAT[query.from_user.id] = query.message.chat.id
-            if not settings['button']:
+            if not is_text_result_mode(settings):
                 btn = [
                     [
                         InlineKeyboardButton(
@@ -943,7 +946,7 @@ async def quality_check(bot, query):
                     [InlineKeyboardButton(text="𝐍𝐎 𝐌𝐎𝐑𝐄 𝐏𝐀𝐆𝐄𝐒 𝐀𝐕𝐀𝐈𝐋𝐀𝐁𝐋𝐄",callback_data="pages")]
                 )
             btn = apply_search_keyboard_style(btn)
-            if settings.get("button", SINGLE_BUTTON):
+            if is_text_result_mode(settings):
                 cur_time = datetime.now(pytz.timezone('Asia/Kolkata')).time()
                 time_difference = timedelta(hours=cur_time.hour, minutes=cur_time.minute, seconds=(cur_time.second+(cur_time.microsecond/1000000))) - timedelta(hours=curr_time.hour, minutes=curr_time.minute, seconds=(curr_time.second+(curr_time.microsecond/1000000)))
                 remaining_seconds = "{:.2f}".format(time_difference.total_seconds())
@@ -1025,7 +1028,7 @@ async def seasons_check(bot, query):
             BUTTONS[key] = movie
             temp.GETALL[key] = files
             temp.CHAT[query.from_user.id] = query.message.chat.id
-            if not settings['button']:
+            if not is_text_result_mode(settings):
                 btn = [
                     [
                         InlineKeyboardButton(
@@ -1089,7 +1092,7 @@ async def seasons_check(bot, query):
                     [InlineKeyboardButton(text="𝐍𝐎 𝐌𝐎𝐑𝐄 𝐏𝐀𝐆𝐄𝐒 𝐀𝐕𝐀𝐈𝐋𝐀𝐁𝐋𝐄",callback_data="pages")]
                 )
             btn = apply_search_keyboard_style(btn)
-            if settings.get("button", SINGLE_BUTTON):
+            if is_text_result_mode(settings):
                 cur_time = datetime.now(pytz.timezone('Asia/Kolkata')).time()
                 time_difference = timedelta(hours=cur_time.hour, minutes=cur_time.minute, seconds=(cur_time.second+(cur_time.microsecond/1000000))) - timedelta(hours=curr_time.hour, minutes=curr_time.minute, seconds=(curr_time.second+(curr_time.microsecond/1000000)))
                 remaining_seconds = "{:.2f}".format(time_difference.total_seconds())
@@ -1224,7 +1227,7 @@ async def episode_check(bot, query):
             BUTTONS[key] = movie
             temp.GETALL[key] = files
             temp.CHAT[query.from_user.id] = query.message.chat.id
-            if not settings['button']:
+            if not is_text_result_mode(settings):
                 btn = [
                     [
                         InlineKeyboardButton(
@@ -1281,7 +1284,7 @@ async def episode_check(bot, query):
                     [InlineKeyboardButton(text="𝐍𝐎 𝐌𝐎𝐑𝐄 𝐏𝐀𝐆𝐄𝐒 𝐀𝐕𝐀𝐈𝐋𝐀𝐁𝐋𝐄",callback_data="pages")]
                 )
             btn = apply_search_keyboard_style(btn)
-            if settings.get("button", SINGLE_BUTTON):
+            if is_text_result_mode(settings):
                 cur_time = datetime.now(pytz.timezone('Asia/Kolkata')).time()
                 time_difference = timedelta(hours=cur_time.hour, minutes=cur_time.minute, seconds=(cur_time.second+(cur_time.microsecond/1000000))) - timedelta(hours=curr_time.hour, minutes=curr_time.minute, seconds=(curr_time.second+(curr_time.microsecond/1000000)))
                 remaining_seconds = "{:.2f}".format(time_difference.total_seconds())
@@ -1742,12 +1745,13 @@ async def cb_handler(client: Client, query: CallbackQuery):
         title = query.message.chat.title
         settings = await get_settings(grp_id)
         if settings is not None:
+            is_text_mode = is_text_result_mode(settings)
             buttons = [
                 [
                     InlineKeyboardButton('Rᴇꜱᴜʟᴛ Pᴀɢᴇ',
-                                         callback_data=f'setgs#button#{settings["button"]}#{str(grp_id)}'),
-                    InlineKeyboardButton('Tᴇxᴛ' if settings["button"] else 'Bᴜᴛᴛᴏɴ',
-                                         callback_data=f'setgs#button#{settings["button"]}#{str(grp_id)}')
+                                         callback_data=f'setgs#button#{is_text_mode}#{str(grp_id)}'),
+                    InlineKeyboardButton('Tᴇxᴛ' if is_text_mode else 'Bᴜᴛᴛᴏɴ',
+                                         callback_data=f'setgs#button#{is_text_mode}#{str(grp_id)}')
                 ],
                 [
                     InlineKeyboardButton('Iᴍᴅʙ', callback_data=f'setgs#imdb#{settings["imdb"]}#{str(grp_id)}'),
@@ -1830,12 +1834,13 @@ async def cb_handler(client: Client, query: CallbackQuery):
         await query.message.edit_text(f"<b>Yᴏᴜʀ sᴇᴛᴛɪɴɢs ᴍᴇɴᴜ ғᴏʀ {title} ʜᴀs ʙᴇᴇɴ sᴇɴᴛ ᴛᴏ ʏᴏᴜʀ PM</b>")
         await query.message.edit_reply_markup(reply_markup)
         if settings is not None:
+            is_text_mode = is_text_result_mode(settings)
             buttons = [
                 [
                     InlineKeyboardButton('Rᴇꜱᴜʟᴛ Pᴀɢᴇ',
-                                         callback_data=f'setgs#button#{settings["button"]}#{str(grp_id)}'),
-                    InlineKeyboardButton('Tᴇxᴛ' if settings["button"] else 'Bᴜᴛᴛᴏɴ',
-                                         callback_data=f'setgs#button#{settings["button"]}#{str(grp_id)}')
+                                         callback_data=f'setgs#button#{is_text_mode}#{str(grp_id)}'),
+                    InlineKeyboardButton('Tᴇxᴛ' if is_text_mode else 'Bᴜᴛᴛᴏɴ',
+                                         callback_data=f'setgs#button#{is_text_mode}#{str(grp_id)}')
                 ],
                 [
                     InlineKeyboardButton('Iᴍᴅʙ', callback_data=f'setgs#imdb#{settings["imdb"]}#{str(grp_id)}'),
@@ -2688,13 +2693,27 @@ async def cb_handler(client: Client, query: CallbackQuery):
 
     elif query.data.startswith("setgs"):
         ident, set_type, status, grp_id = query.data.split("#")
-        grpid = await active_connection(str(query.from_user.id))
+        userid = query.from_user.id if query.from_user else None
+        is_bot_admin = userid in ADMINS or str(userid) in [str(a) for a in ADMINS]
+        chat_type = getattr(getattr(query.message, "chat", None), "type", None)
 
-        if str(grp_id) != str(grpid) and query.from_user.id not in ADMINS:
-            await query.message.edit("Yᴏᴜʀ Aᴄᴛɪᴠᴇ Cᴏɴɴᴇᴄᴛɪᴏɴ Hᴀs Bᴇᴇɴ Cʜᴀɴɢᴇᴅ. Gᴏ Tᴏ /connections ᴀɴᴅ ᴄʜᴀɴɢᴇ ʏᴏᴜʀ ᴀᴄᴛɪᴠᴇ ᴄᴏɴɴᴇᴄᴛɪᴏɴ.")
-            return await query.answer(MSG_ALRT)
+        if not is_bot_admin:
+            if chat_type == enums.ChatType.PRIVATE:
+                grpid = await active_connection(str(userid))
+                if grpid is not None and str(grp_id) != str(grpid):
+                    await query.message.edit("Yᴏᴜʀ Aᴄᴛɪᴠᴇ Cᴏɴɴᴇᴄᴛɪᴏɴ Hᴀs Bᴇᴇɴ Cʜᴀɴɢᴇᴅ. Gᴏ Tᴏ /connections ᴀɴᴅ ᴄʜᴀɴɢᴇ ʏᴏᴜʀ ᴀᴄᴛɪᴠᴇ ᴄᴏɴɴᴇᴄᴛɪᴏɴ.")
+                    return await query.answer(MSG_ALRT)
+            try:
+                st = await client.get_chat_member(int(grp_id), userid)
+                if st.status not in [enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER]:
+                    return await query.answer("Yᴏᴜ Dᴏɴ'ᴛ Hᴀᴠᴇ Tʜᴇ Rɪɢʜᴛs Tᴏ Dᴏ Tʜɪs !", show_alert=True)
+            except Exception:
+                pass
 
-        target_grp_id = grpid if grpid is not None else grp_id
+        try:
+            target_grp_id = int(grp_id)
+        except (TypeError, ValueError):
+            target_grp_id = grp_id
 
         if set_type == "auto_delete_menu":
             rows = []
@@ -2703,7 +2722,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
                 option_buttons.append(
                     InlineKeyboardButton(
                         label,
-                        callback_data=f"setgs#auto_delete_time#{seconds}#{grp_id}",
+                        callback_data=f"setgs#auto_delete_time#{seconds}#{target_grp_id}",
                     )
                 )
                 if len(option_buttons) == 2:
@@ -2714,7 +2733,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
             rows.append([
                 InlineKeyboardButton(
                     "◁ 𝐁𝐀𝐂𝐊",
-                    callback_data=f"setgs#auto_delete_back#0#{grp_id}",
+                    callback_data=f"setgs#auto_delete_back#0#{target_grp_id}",
                 )
             ])
             reply_markup = InlineKeyboardMarkup( rows )
@@ -2736,18 +2755,30 @@ async def cb_handler(client: Client, query: CallbackQuery):
             seconds = 600 if enabled else 0
             await save_group_settings(target_grp_id, "auto_delete_time", seconds)
             await save_group_settings(target_grp_id, "auto_delete", enabled)
+        elif set_type == "button":
+            current_settings = await get_settings(target_grp_id)
+            current_mode = is_text_result_mode(current_settings)
+            status_cleaned = str(status).strip().lower()
+            if status_cleaned in ("true", "1", "text", "text_type", "text type"):
+                new_button_mode = False
+            elif status_cleaned in ("false", "0", "button", "button_type", "button type"):
+                new_button_mode = True
+            else:
+                new_button_mode = not current_mode
+            await save_group_settings(target_grp_id, "button", new_button_mode)
         elif set_type != "auto_delete_back":
             await save_group_settings(target_grp_id, set_type, status != "True")
 
         settings = await get_settings(target_grp_id)
 
         if settings is not None:
+            is_text_mode = is_text_result_mode(settings)
             buttons = [
                 [
                     InlineKeyboardButton('Rᴇꜱᴜʟᴛ Pᴀɢᴇ',
-                                         callback_data=f'setgs#button#{settings["button"]}#{str(grp_id)}'),
-                    InlineKeyboardButton('Tᴇxᴛ' if settings["button"] else 'Bᴜᴛᴛᴏɴ',
-                                         callback_data=f'setgs#button#{settings["button"]}#{str(grp_id)}')
+                                         callback_data=f'setgs#button#{is_text_mode}#{str(target_grp_id)}'),
+                    InlineKeyboardButton('Tᴇxᴛ' if is_text_mode else 'Bᴜᴛᴛᴏɴ',
+                                         callback_data=f'setgs#button#{is_text_mode}#{str(target_grp_id)}')
                 ],
                 [
                     InlineKeyboardButton('Iᴍᴅʙ', callback_data=f'setgs#imdb#{settings["imdb"]}#{str(grp_id)}'),
@@ -2942,7 +2973,7 @@ async def auto_filter(
         temp.GETALL[key] = files
         temp.CHAT[message.from_user.id] = message.chat.id
         temp.KEYWORD[message.from_user.id] = search
-        if not settings.get("button", SINGLE_BUTTON):
+        if not is_text_result_mode(settings):
             btn = [
                 [
                     InlineKeyboardButton(
@@ -3023,7 +3054,7 @@ async def auto_filter(
                 logger.exception("Configured IMDb template failed; using the built-in template")
                 cap = script.IMDB_TEMPLATE_TXT.format(query=search, **imdb)
             temp.IMDB_CAP[message.from_user.id] = cap
-            if settings.get("button", SINGLE_BUTTON):
+            if is_text_result_mode(settings):
                 smart_blocks = await format_smart_search_file_blocks(
                     files,
                     chat_id=message.chat.id,
@@ -3035,7 +3066,7 @@ async def auto_filter(
                     cap += f"\n\n{smart_blocks}"
         else:
             CAPTION = f"<b>☠️ ᴛɪᴛʟᴇ : <code>{search}</code>\n📂 ᴛᴏᴛᴀʟ ꜰɪʟᴇꜱ : <code>{total_results}</code>\n📝 ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ : {message.from_user.first_name}\n⏰ ʀᴇsᴜʟᴛ ɪɴ : <code>{remaining_seconds} Sᴇᴄᴏɴᴅs</code>\n\n📚 Your Requested Files 👇\n\n</b>"
-            if not settings.get("button", SINGLE_BUTTON):
+            if not is_text_result_mode(settings):
                 cap = f"{CAPTION}"
             else:
                 smart_blocks = await format_smart_search_file_blocks(

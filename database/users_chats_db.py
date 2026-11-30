@@ -510,12 +510,62 @@ class Database:
             )
         await self.grp.update_one({'id': int(id)}, {'$set': {'chat_status': chat_status}})
         
+    @staticmethod
+    def _normalize_button_setting(value, default=False):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int) and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            if cleaned in ("true", "1", "text", "text_type", "text type"):
+                return True
+            if cleaned in ("false", "0", "button", "button_type", "button type"):
+                return False
+        return bool(default) if isinstance(default, bool) else False
+
     async def update_settings(self, id, settings):
-        await self.grp.update_one({'id': int(id)}, {'$set': {'settings': settings}})
+        normalized_settings = dict(settings) if isinstance(settings, dict) else {}
+        if "button" in normalized_settings or "search_result_type" in normalized_settings:
+            if "button" in normalized_settings:
+                raw_mode = normalized_settings.get("button")
+                if not isinstance(raw_mode, (bool, int, str)) or (
+                    isinstance(raw_mode, str)
+                    and raw_mode.strip().lower()
+                    not in ("true", "false", "1", "0", "text", "button", "text_type", "button_type", "text type", "button type")
+                ):
+                    raw_mode = normalized_settings.get("search_result_type", False)
+            else:
+                raw_mode = normalized_settings.get("search_result_type", False)
+            btn_bool = self._normalize_button_setting(raw_mode, default=False)
+            normalized_settings["button"] = btn_bool
+            normalized_settings["search_result_type"] = "TEXT" if btn_bool else "BUTTON"
+        await self.grp.update_one(
+            {'id': int(id)},
+            {'$set': {'settings': normalized_settings}},
+            upsert=True,
+        )
+        if "search_result_type" in normalized_settings and hasattr(self, "settings_col"):
+            try:
+                await self.set_setting(
+                    "SEARCH_RESULT_TYPE",
+                    normalized_settings["search_result_type"],
+                )
+            except Exception:
+                pass
             
     async def get_settings(self, id):
+        default_button = self._normalize_button_setting(SINGLE_BUTTON, default=False)
+        if hasattr(self, "settings_col"):
+            try:
+                global_mode = await self.get_setting("SEARCH_RESULT_TYPE", default=None)
+                if global_mode is not None:
+                    default_button = self._normalize_button_setting(global_mode, default=default_button)
+            except Exception:
+                pass
         default = {
-            'button': SINGLE_BUTTON,
+            'button': default_button,
+            'search_result_type': 'TEXT' if default_button else 'BUTTON',
             'imdb': IMDB,
             'spell_check': SPELL_CHECK_REPLY,
             'welcome': MELCOW_NEW_USERS,
@@ -546,9 +596,32 @@ class Database:
             'streamsite': STREAM_SITE,
             'caption': CUSTOM_FILE_CAPTION
         }
-        chat = await self.grp.find_one({'id':int(id)})
-        if chat:
-            return chat.get('settings', default)
+        chat = await self.grp.find_one({'id': int(id)})
+        if chat and isinstance(chat.get('settings'), dict):
+            stored = chat['settings']
+            merged = dict(default)
+            merged.update(stored)
+            if "button" in stored:
+                raw_btn = stored.get("button")
+                if isinstance(raw_btn, bool) or (
+                    isinstance(raw_btn, int) and raw_btn in (0, 1)
+                ) or (
+                    isinstance(raw_btn, str)
+                    and raw_btn.strip().lower()
+                    in ("true", "false", "1", "0", "text", "button", "text_type", "button_type", "text type", "button type")
+                ):
+                    btn_bool = self._normalize_button_setting(raw_btn, default=False)
+                elif "search_result_type" in stored:
+                    btn_bool = self._normalize_button_setting(stored.get("search_result_type"), default=False)
+                else:
+                    btn_bool = False
+            elif "search_result_type" in stored:
+                btn_bool = self._normalize_button_setting(stored.get("search_result_type"), default=False)
+            else:
+                btn_bool = default_button
+            merged["button"] = btn_bool
+            merged["search_result_type"] = "TEXT" if btn_bool else "BUTTON"
+            return merged
         return default
  
                

@@ -531,18 +531,90 @@ async def broadcast_messages(user_id, message):
     except Exception as e:
         return False, "Error"
 
+def normalize_button_mode(value, default: bool = False) -> bool:
+    """Normalize Search Result Type (`settings['button']`) to a strict boolean.
+
+    Semantics:
+    - False => BUTTON TYPE (inline file buttons) [DEFAULT]
+    - True  => TEXT TYPE (text-based smart search blocks)
+
+    Invalid or missing values always fall back to `default` (False = BUTTON TYPE).
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned in ("true", "1", "text", "text_type", "text type"):
+            return True
+        if cleaned in ("false", "0", "button", "button_type", "button type"):
+            return False
+    return bool(default) if isinstance(default, bool) else False
+
+
+def is_text_result_mode(settings) -> bool:
+    """Return True when TEXT TYPE is active, False when BUTTON TYPE is active (default)."""
+    if not isinstance(settings, dict):
+        return False
+    if "button" in settings:
+        raw_btn = settings.get("button")
+        if isinstance(raw_btn, bool) or (
+            isinstance(raw_btn, int) and raw_btn in (0, 1)
+        ) or (
+            isinstance(raw_btn, str)
+            and raw_btn.strip().lower()
+            in ("true", "false", "1", "0", "text", "button", "text_type", "button_type", "text type", "button type")
+        ):
+            return normalize_button_mode(raw_btn, default=False)
+    if "search_result_type" in settings:
+        return normalize_button_mode(settings.get("search_result_type"), default=False)
+    return False
+
+
+def _normalize_group_id(group_id):
+    try:
+        return int(group_id)
+    except (TypeError, ValueError):
+        return group_id
+
+
 async def get_settings(group_id):
-    settings = temp.SETTINGS.get(group_id)
-    if not settings:
-        settings = await db.get_settings(group_id)
-        temp.SETTINGS[group_id] = settings
+    norm_id = _normalize_group_id(group_id)
+    settings = temp.SETTINGS.get(norm_id)
+    if not isinstance(settings, dict):
+        settings = temp.SETTINGS.get(str(group_id))
+    if not isinstance(settings, dict):
+        loaded = await db.get_settings(norm_id)
+        settings = dict(loaded) if isinstance(loaded, dict) else {}
+    else:
+        settings = dict(settings)
+    btn_mode = is_text_result_mode(settings)
+    settings["button"] = btn_mode
+    settings["search_result_type"] = "TEXT" if btn_mode else "BUTTON"
+    temp.SETTINGS[norm_id] = settings
+    temp.SETTINGS[str(norm_id)] = settings
     return settings
     
 async def save_group_settings(group_id, key, value):
-    current = await get_settings(group_id)
+    norm_id = _normalize_group_id(group_id)
+    current = dict(await get_settings(norm_id))
+    if key == "button":
+        value = normalize_button_mode(value, default=False)
+        current["search_result_type"] = "TEXT" if value else "BUTTON"
     current[key] = value
-    temp.SETTINGS[group_id] = current
-    await db.update_settings(group_id, current)
+    temp.SETTINGS[norm_id] = current
+    temp.SETTINGS[str(norm_id)] = current
+    if key == "button":
+        for cached_key, cached_val in list(temp.SETTINGS.items()):
+            try:
+                cached_int = int(cached_key)
+            except (TypeError, ValueError):
+                continue
+            if cached_int > 0 and isinstance(cached_val, dict):
+                cached_val["button"] = value
+                cached_val["search_result_type"] = "TEXT" if value else "BUTTON"
+    await db.update_settings(norm_id, current)
 
 def get_size(size):
     """Get size in readable format"""
@@ -673,14 +745,17 @@ async def get_text(settings, remaining_seconds, files, query, total_results, sea
     try:
         from Lootere.utils.smart_search_engine import format_smart_search_file_blocks
 
-        smart_blocks = await format_smart_search_file_blocks(
-            files,
-            chat_id=query.message.chat.id,
-            bot_username=temp.U_NAME,
-            settings=settings,
-            db_instance=db,
-        )
-        if settings["imdb"]:
+        if is_text_result_mode(settings):
+            smart_blocks = await format_smart_search_file_blocks(
+                files,
+                chat_id=query.message.chat.id,
+                bot_username=temp.U_NAME,
+                settings=settings,
+                db_instance=db,
+            )
+        else:
+            smart_blocks = ""
+        if settings.get("imdb", IMDB):
             IMDB_CAP = temp.IMDB_CAP.get(query.from_user.id)
             CAPTION = f"☠️ ᴛɪᴛʟᴇ : <code>{search}</code>\n📂 ᴛᴏᴛᴀʟ ꜰɪʟᴇꜱ : <code>{total_results}</code>\n📝 ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ : {query.from_user.first_name}\n⏰ ʀᴇsᴜʟᴛ ɪɴ : <code>{remaining_seconds} Sᴇᴄᴏɴᴅs</code>\n\n</b>"
             if IMDB_CAP:
@@ -688,7 +763,7 @@ async def get_text(settings, remaining_seconds, files, query, total_results, sea
                 if smart_blocks:
                     cap += f"\n\n{smart_blocks}"
             else:
-                imdb = await get_poster(search, file=(files[0]).file_name) if settings["imdb"] else None
+                imdb = await get_poster(search, file=(files[0]).file_name) if settings.get("imdb", IMDB) else None
                 if imdb:
                     TEMPLATE = script.IMDB_TEMPLATE_TXT
                     cap = TEMPLATE.format(

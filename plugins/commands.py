@@ -27,7 +27,7 @@ from database.users_chats_db import db
 from database.Lootere_reffer import sdb
 from info import *
 from .pm_filter import auto_filter
-from utils import get_settings, get_size, is_subscribed, is_req_subscribed, save_group_settings, temp, get_shortlink, get_seconds, get_vip_lock_message, is_resolution_locked, get_auto_delete_label, get_sponsor_button, is_valid_sponsor_button, get_premium_plans, format_premium_plans, is_valid_premium_plan, get_start_message, is_valid_welcome_message, get_search_strictness, SEARCH_STRICTNESS_LEVELS
+from utils import get_settings, get_size, is_subscribed, is_req_subscribed, save_group_settings, temp, get_shortlink, get_seconds, get_vip_lock_message, is_resolution_locked, get_auto_delete_label, get_sponsor_button, is_valid_sponsor_button, get_premium_plans, format_premium_plans, is_valid_premium_plan, get_start_message, is_valid_welcome_message, get_search_strictness, SEARCH_STRICTNESS_LEVELS, is_text_result_mode, normalize_button_mode
 from database.connections_mdb import active_connection
 from Lootere.utils.smart_search_engine import (
     STYLE_NAMES,
@@ -1172,6 +1172,9 @@ async def settings(client, message):
             except:
                 await message.reply_text("Mᴀᴋᴇ sᴜʀᴇ I'ᴍ ᴘʀᴇsᴇɴᴛ ɪɴ ʏᴏᴜʀ ɢʀᴏᴜᴘ !", quote=True)
                 return
+        elif userid in ADMINS or str(userid) in [str(a) for a in ADMINS]:
+            grp_id = message.chat.id
+            title = "Bot PM / Default"
         else:
             await message.reply_text("I'ᴍ ɴᴏᴛ ᴄᴏɴɴᴇᴄᴛᴇᴅ ᴛᴏ ᴀɴʏ ɢʀᴏᴜᴘs !", quote=True)
             return
@@ -1183,13 +1186,14 @@ async def settings(client, message):
     else:
         return
 
-    st = await client.get_chat_member(grp_id, userid)
-    if (
-            st.status != enums.ChatMemberStatus.ADMINISTRATOR
-            and st.status != enums.ChatMemberStatus.OWNER
-            and str(userid) not in ADMINS
-    ):
-        return
+    if not (chat_type == enums.ChatType.PRIVATE and str(grp_id) == str(userid)):
+        st = await client.get_chat_member(grp_id, userid)
+        if (
+                st.status != enums.ChatMemberStatus.ADMINISTRATOR
+                and st.status != enums.ChatMemberStatus.OWNER
+                and str(userid) not in [str(a) for a in ADMINS]
+        ):
+            return
     
     settings = await get_settings(grp_id)
 
@@ -1203,10 +1207,11 @@ async def settings(client, message):
         pass
 
     if settings is not None:
+        is_text_mode = is_text_result_mode(settings)
         buttons = [
             [
-                InlineKeyboardButton('Rᴇꜱᴜʟᴛ Pᴀɢᴇ', callback_data=f'setgs#button#{settings["button"]}#{grp_id}',),
-                InlineKeyboardButton('Tᴇxᴛ' if settings["button"] else 'Bᴜᴛᴛᴏɴ', callback_data=f'setgs#button#{settings["button"]}#{grp_id}',),
+                InlineKeyboardButton('Rᴇꜱᴜʟᴛ Pᴀɢᴇ', callback_data=f'setgs#button#{is_text_mode}#{grp_id}',),
+                InlineKeyboardButton('Tᴇxᴛ' if is_text_mode else 'Bᴜᴛᴛᴏɴ', callback_data=f'setgs#button#{is_text_mode}#{grp_id}',),
             ],
             [
                 InlineKeyboardButton('Iᴍᴅʙ', callback_data=f'setgs#imdb#{settings["imdb"]}#{grp_id}',),
