@@ -314,7 +314,8 @@ def _resolve_button_url(
 def classify_telegram_error(error: Any) -> str:
     """Return 'permanent', 'flood' or 'transient' for a Telegram error."""
     name = type(error).__name__
-    if name == "FloodWait":
+    text_upper = str(error or "").upper()
+    if name == "FloodWait" or "FLOOD_WAIT" in text_upper or "FLOODWAIT" in text_upper:
         return "flood"
     permanent = {
         "ChatAdminRequired",
@@ -330,8 +331,27 @@ def classify_telegram_error(error: Any) -> str:
         "MessageTooLong",
         "MediaCaptionTooLong",
         "BotMethodInvalid",
+        "MessageIdInvalid",
+        "MessageEditTimeExpired",
+        "MessageAuthorRequired",
+        "MessageNotFound",
     }
     if name in permanent:
+        return "permanent"
+    permanent_tokens = (
+        "MESSAGE_ID_INVALID",
+        "MESSAGE_EDIT_TIME_EXPIRED",
+        "MESSAGE_TO_EDIT_NOT_FOUND",
+        "MESSAGE TO EDIT NOT FOUND",
+        "MESSAGE CAN'T BE EDITED",
+        "MESSAGE CANNOT BE EDITED",
+        "CHAT_ADMIN_REQUIRED",
+        "CHAT_WRITE_FORBIDDEN",
+        "CHANNEL_INVALID",
+        "CHANNEL_PRIVATE",
+        "PEER_ID_INVALID",
+    )
+    if any(token in text_upper for token in permanent_tokens):
         return "permanent"
     return "transient"
 
@@ -374,7 +394,12 @@ def _is_legacy_movie_template(template: Any) -> bool:
         return True
     if template in LEGACY_MOVIE_TEMPLATES:
         return True
-    if "NEW MOVIE UPLOAD" in template or "NEW SERIES UPLOAD" in template:
+    if (
+        "NEW MOVIE UPLOAD" in template
+        or "NEW SERIES UPLOAD" in template
+        or "NEW MOVIE ADDED" in template
+        or "New Movie Added" in template
+    ):
         return True
     if "New File Added" not in template and "{title}" not in template:
         return True
@@ -386,11 +411,24 @@ def _is_legacy_series_template(template: Any) -> bool:
         return True
     if template in LEGACY_SERIES_TEMPLATES:
         return True
-    if "NEW SERIES UPLOAD" in template or "NEW SERIES EPISODES ADDED" in template:
+    if (
+        "NEW SERIES UPLOAD" in template
+        or "NEW SERIES EPISODES ADDED" in template
+        or "Total New Episodes" in template
+    ):
+        return True
+    if "{new_episodes_block}" in template and "{tracker_block}" not in template:
         return True
     if "New Series Episodes Added" not in template and "{series_title}" not in template:
         return True
     return False
+
+
+_TRAILING_TITLE_NOISE_RE = re.compile(
+    r"(?i)\s+(?:dual\s+audio|multi\s+audio|complete(?:\s+season)?|full\s+season|"
+    r"all\s+episodes|season\s+pack|web\s*dl|webrip|bluray|hdrip|bdrip|dvdrip|"
+    r"x264|x265|hevc|10bit|esubs?|subtitles?|uncut|extended|remastered|org)$"
+)
 
 
 def _normalized_title_core(title: Any) -> str:
@@ -400,7 +438,14 @@ def _normalized_title_core(title: Any) -> str:
     # Strip trailing parenthesized/bracketed release years like "Ashram (2020)" or "Ashram [2020]"
     text = re.sub(r"[\(\[\{]\s*(?:19\d{2}|20\d{2})\s*[\)\]\}]\s*$", "", text).strip()
     text = re.sub(r"\s+(?:19\d{2}|20\d{2})\s*$", "", text).strip()
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", text.casefold()).split())
+    core = " ".join(re.sub(r"[^a-z0-9]+", " ", text.casefold()).split())
+    while True:
+        stripped = _TRAILING_TITLE_NOISE_RE.sub("", core).strip()
+        if stripped and stripped != core:
+            core = stripped
+        else:
+            break
+    return core
 
 
 def series_key(title: Any) -> str:
@@ -409,20 +454,33 @@ def series_key(title: Any) -> str:
     )
 
 
-def logical_movie_id(event: Dict[str, Any]) -> str:
+def logical_movie_id(
+    event: Dict[str, Any], metadata: Optional[Dict[str, Any]] = None
+) -> str:
     """Stable identity for one movie, independent of quality, language, codec, or tags.
 
-    Same normalized title and year always map to ONE logical movie notification
-    so multiple qualities (480p/720p/1080p) and audio tracks (Hindi/Tamil/Dual Audio)
-    merge into and update that single notification.
+    Same normalized title and year (+ external metadata_id when available) always map
+    to ONE logical movie notification so multiple qualities (480p/720p/1080p/4K) and
+    audio tracks (Hindi/Tamil/Dual Audio) merge into and update that single notification.
     """
     title = clean_metadata_value(event.get("title")) or _file_stem(event.get("file_name", ""))
-    year = clean_metadata_value(event.get("year"))
+    year = clean_metadata_value(event.get("year")) or clean_metadata_value(
+        (metadata or {}).get("year")
+    )
     if not year:
-        m = re.search(r"\b(19\d{2}|20\d{2})\b", str(event.get("title") or event.get("file_name") or ""))
+        m = re.search(
+            r"\b(19\d{2}|20\d{2})\b",
+            str(event.get("title") or event.get("file_name") or ""),
+        )
         if m:
             year = m.group(1)
-    parts = ["movie", _normalized_title_core(title) or series_key(title), year]
+    metadata_id = clean_metadata_value(
+        event.get("metadata_id")
+        or event.get("imdb_id")
+        or (metadata or {}).get("metadata_id")
+        or (metadata or {}).get("imdb_id")
+    )
+    parts = ["movie", _normalized_title_core(title) or series_key(title), year, metadata_id]
     return "|".join(part for part in parts if part)
 
 
@@ -433,6 +491,19 @@ def logical_series_id(event: Dict[str, Any]) -> str:
     season_num = int(season) if season is not None else 1
     season_token = f"s{season_num:02d}"
     return "|".join(["series", _normalized_title_core(title) or series_key(title), season_token])
+
+
+def logical_episode_id(event: Dict[str, Any]) -> str:
+    """Stable identity for one episode within a series season (series_id + season + episode)."""
+    base_series = logical_series_id(event)
+    episode = event.get("episode")
+    if episode is None:
+        m = re.search(r"E\s*(\d{1,4})", str(event.get("episode_code") or ""), re.IGNORECASE)
+        if m:
+            episode = int(m.group(1))
+    if episode is not None:
+        return f"{base_series}|e{int(episode):02d}"
+    return f"{base_series}|pack"
 
 
 def _file_stem(file_name: str) -> str:
@@ -455,25 +526,54 @@ def build_event_id(source_db: str, media: Any) -> str:
 
 def build_event(media: Any, source_db: str = "primary") -> Dict[str, Any]:
     file_name = str(getattr(media, "file_name", "") or "")
+    caption_raw = str(getattr(media, "caption", "") or "")
     try:
         size = int(getattr(media, "file_size", 0) or 0)
     except (TypeError, ValueError):
         size = 0
-    parsed = parse_smart_media_item(file_name, file_size=size)
+    parsed = parse_smart_media_item(file_name, file_size=size, caption=caption_raw)
     title = clean_metadata_value(parsed.title) or _file_stem(file_name)
+    year = parsed.year
+    quality = parsed.quality
+    language = parsed.language
+    season = parsed.season
+    episode = parsed.episode
+    episode_code = parsed.episode_code
+    category = parsed.category
+
+    # Fallback to media caption if filename omitted year or quality
+    if caption_raw and (not year or not quality):
+        cap_parsed = parse_smart_media_item(caption_raw, file_size=size)
+        if not year and cap_parsed.year:
+            year = cap_parsed.year
+        if not quality and cap_parsed.quality:
+            quality = cap_parsed.quality
+        if not language and cap_parsed.language:
+            language = cap_parsed.language
+
+    if category == "series":
+        if season is None:
+            season = 1
+        if episode is not None and not episode_code:
+            episode_code = f"E{int(episode):02d} S{int(season):02d}"
+        elif episode is not None and re.fullmatch(r"E\d+", str(episode_code or ""), re.I):
+            episode_code = f"E{int(episode):02d} S{int(season):02d}"
+        elif not episode_code:
+            episode_code = f"S{int(season):02d}"
+
     now = _now()
-    return {
+    event_doc: Dict[str, Any] = {
         "event_id": build_event_id(source_db, media),
         "file_id": str(getattr(media, "file_id", "") or ""),
         "source_db": source_db,
-        "category": parsed.category,
+        "category": category,
         "title": title,
-        "year": parsed.year,
-        "season": parsed.season,
-        "episode": parsed.episode,
-        "episode_code": parsed.episode_code,
-        "quality": parsed.quality,
-        "language": parsed.language,
+        "year": year,
+        "season": season,
+        "episode": episode,
+        "episode_code": episode_code,
+        "quality": quality,
+        "language": language,
         "file_name": file_name,
         "file_size": size,
         "series_key": series_key(title),
@@ -482,6 +582,9 @@ def build_event(media: Any, source_db: str = "primary") -> Dict[str, Any]:
         "created_at": now,
         "updated_at": now,
     }
+    if category == "series":
+        event_doc["episode_id"] = logical_episode_id(event_doc)
+    return event_doc
 
 
 def episode_sort_key(code: Any) -> Tuple[int, int, str]:
@@ -1122,23 +1225,30 @@ def episode_variant_map(events: Sequence[Dict[str, Any]]) -> Dict[str, List[str]
         None,
     )
     has_explicit_episodes = any(
-        re.search(r"E\s*\d{1,4}", str(e.get("episode_code") or ""), re.IGNORECASE)
+        e.get("episode") is not None
+        or re.search(r"E\s*\d{1,4}", str(e.get("episode_code") or ""), re.IGNORECASE)
         for e in events
     )
     mapping: Dict[str, List[str]] = {}
     for event in events:
         code = str(event.get("episode_code") or "").strip()
+        ep_num_val = event.get("episode")
+        if not code and ep_num_val is not None:
+            s_val = int(event.get("season")) if event.get("season") is not None else (batch_season or 1)
+            code = f"E{int(ep_num_val):02d} S{s_val:02d}"
         if not code:
             continue
         ep_match = re.search(r"E\s*(\d{1,4})", code, re.IGNORECASE)
-        if not ep_match and has_explicit_episodes:
+        if not ep_match and ep_num_val is None and has_explicit_episodes:
             # Skip bare season-only codes ('S01') when explicit episodes ('E01 S01') exist
             continue
-        if ep_match:
-            ep_num = int(ep_match.group(1))
+        if ep_match or ep_num_val is not None:
+            ep_num = int(ep_match.group(1)) if ep_match else int(ep_num_val)
             s_match = re.search(r"S\s*(\d{1,2})", code, re.IGNORECASE)
             if s_match:
                 code = f"E{ep_num:02d} S{int(s_match.group(1)):02d}"
+            elif event.get("season") is not None:
+                code = f"E{ep_num:02d} S{int(event.get('season')):02d}"
             elif batch_season is not None:
                 code = f"E{ep_num:02d} S{batch_season:02d}"
             else:
@@ -1147,6 +1257,8 @@ def episode_variant_map(events: Sequence[Dict[str, Any]]) -> Dict[str, List[str]
         quality = clean_metadata_value(event.get("quality"))
         if quality and quality not in bucket:
             bucket.append(quality)
+    for code_key, qualities_list in list(mapping.items()):
+        mapping[code_key] = sorted(qualities_list, key=_quality_sort_key)
     return mapping
 
 
@@ -1197,8 +1309,8 @@ def build_series_captions(
         else:
             base = f"- {escape_text(code)}"
         items = variants.get(code) or []
-        if len(items) > 1:
-            base += f" ({escape_text(', '.join(items))})"
+        if items:
+            base += f" – {escape_text(', '.join(items))}"
         return base
 
     season_heading = (
@@ -1215,7 +1327,7 @@ def build_series_captions(
         strip = episode_strip(chunk)
         tracker_block = (
             f"\n<b>EPISODE TRACKER</b>\n"
-            f"{season_heading}\n"
+            f"{season_heading}:\n"
             + "\n".join(episode_lines)
             + "\n"
             if episode_lines
@@ -1512,6 +1624,22 @@ def _invalidate_settings_cache():
     _settings_cache["expires"] = 0.0
 
 
+_LOGICAL_LOCKS: Dict[Tuple[int, str], asyncio.Lock] = {}
+
+
+def _get_logical_lock(key: str) -> asyncio.Lock:
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    composite = (loop_id, str(key or ""))
+    lock = _LOGICAL_LOCKS.get(composite)
+    if lock is None:
+        lock = asyncio.Lock()
+        _LOGICAL_LOCKS[composite] = lock
+    return lock
+
+
 async def get_settings(force: bool = False) -> Dict[str, Any]:
     now = _now().timestamp()
     if (
@@ -1529,6 +1657,21 @@ async def get_settings(force: bool = False) -> Dict[str, Any]:
             value = stored.get("value") if stored else None
             if isinstance(value, dict):
                 merged.update(value)
+                # Ensure grouping is enabled when migrating older stored settings
+                if not value.get("grouping_v2_migrated"):
+                    merged["movie_quality_grouping"] = True
+                    merged["series_episode_grouping"] = True
+                    merged["late_quality_update_policy"] = "edit"
+                    merged["late_episode_update_policy"] = "edit"
+                    merged["grouping_v2_migrated"] = True
+                    try:
+                        await handle["settings"].update_one(
+                            {"name": SETTINGS_KEY},
+                            {"$set": {"value": merged}},
+                            upsert=True,
+                        )
+                    except Exception:
+                        pass
         except Exception:
             logger.debug("Notification settings read failed", exc_info=True)
     if _is_legacy_movie_template(merged.get("movie_caption_template")):
@@ -1637,6 +1780,50 @@ def _resolve_window(settings: Dict[str, Any], kind: str) -> Tuple[int, int]:
     return quiet, max_wait
 
 
+async def _reconcile_logical_batch(handle: Any, event: Dict[str, Any]) -> None:
+    """Ensure movie/series variants always bind to an existing active logical batch.
+
+    Reconciles pre-lookup and post-lookup movie identities (e.g. when metadata_id
+    was resolved on the active batch or when one variant omitted the year).
+    """
+    active_states = ["OPEN", "PROCESSING", "READY", "PUBLISHED"]
+    logical_id = event.get("logical_id") or ""
+    if not logical_id:
+        return
+    direct = await handle[BATCHES_COLLECTION].find_one(
+        {"logical_id": logical_id, "state": {"$in": active_states}}
+    )
+    if direct is not None:
+        if not event.get("year") and direct.get("year"):
+            event["year"] = direct.get("year")
+        return
+
+    if event.get("category") == "movie":
+        ev_meta = clean_metadata_value(event.get("metadata_id") or event.get("imdb_id"))
+        ev_year = clean_metadata_value(event.get("year"))
+        ev_key = event.get("series_key") or ""
+        cursor = handle[BATCHES_COLLECTION].find(
+            {"kind": "movie", "state": {"$in": active_states}}
+        )
+        async for candidate in cursor:
+            cand_lid = candidate.get("logical_id") or ""
+            cand_meta = clean_metadata_value(candidate.get("metadata_id"))
+            cand_year = clean_metadata_value(candidate.get("year"))
+            cand_key = candidate.get("series_key") or ""
+            if candidate.get("logical_id_with_meta") == logical_id:
+                event["logical_id"] = cand_lid
+                return
+            if ev_meta and cand_meta and ev_meta == cand_meta:
+                event["logical_id"] = cand_lid
+                return
+            if ev_key and cand_key == ev_key:
+                if ev_year == cand_year or not ev_year or not cand_year:
+                    event["logical_id"] = cand_lid
+                    if not ev_year and cand_year:
+                        event["year"] = cand_year
+                    return
+
+
 async def record_upload_event(media: Any, source_db: str = "primary") -> bool:
     """Register a successfully indexed file. Never raises into indexing code."""
     try:
@@ -1648,71 +1835,91 @@ async def record_upload_event(media: Any, source_db: str = "primary") -> bool:
             return False
         event = build_event(media, source_db)
         category = event.get("category")
-        if category == "series" and event.get("episode_code"):
+        if category == "series":
+            if not event.get("episode_code"):
+                s_num = int(event.get("season") or 1)
+                event["season"] = s_num
+                event["episode_code"] = f"S{s_num:02d}"
             event["logical_id"] = logical_series_id(event)
-            event["quality_variants"] = [clean_metadata_value(event.get("quality"))] if event.get(
-                "quality"
-            ) else []
+            event["episode_id"] = logical_episode_id(event)
+            event["quality_variants"] = (
+                [clean_metadata_value(event.get("quality"))]
+                if event.get("quality")
+                else []
+            )
             event["state"] = "BATCH_PENDING"
         elif category == "movie":
             event["logical_id"] = logical_movie_id(event)
-            event["quality_variants"] = [clean_metadata_value(event.get("quality"))] if event.get(
-                "quality"
-            ) else []
-            event["state"] = "BATCH_PENDING" if settings.get("movie_quality_grouping") else "PENDING"
+            event["quality_variants"] = (
+                [clean_metadata_value(event.get("quality"))]
+                if event.get("quality")
+                else []
+            )
+            event["state"] = (
+                "BATCH_PENDING"
+                if settings.get("movie_quality_grouping", True)
+                else "PENDING"
+            )
         else:
             event["logical_id"] = ""
             event["quality_variants"] = []
-        result = await handle[EVENTS_COLLECTION].update_one(
-            {"event_id": event["event_id"]}, {"$setOnInsert": event}, upsert=True
-        )
-        if not getattr(result, "upserted_id", None):
-            # Duplicate physical file: already indexed, never a second event.
+
+        lock_key = f"{category}:{event.get('series_key') or event.get('logical_id')}"
+        async with _get_logical_lock(lock_key):
+            if event["state"] == "BATCH_PENDING":
+                await _reconcile_logical_batch(handle, event)
+
+            result = await handle[EVENTS_COLLECTION].update_one(
+                {"event_id": event["event_id"]}, {"$setOnInsert": event}, upsert=True
+            )
+            if not getattr(result, "upserted_id", None):
+                # Duplicate physical file: already indexed, never a second event.
+                logger.info(
+                    "Feature 46 duplicate event ignored: %r (%s)",
+                    event.get("file_name"),
+                    event.get("event_id"),
+                )
+                return False
             logger.info(
-                "Feature 46 duplicate event ignored: %r (%s)",
-                event.get("file_name"),
-                event.get("event_id"),
+                "Feature 46 event created: %s | category=%s title=%r season=%s episode=%s quality=%s logical_id=%s",
+                event["event_id"],
+                category,
+                event.get("title"),
+                event.get("season"),
+                event.get("episode_code"),
+                event.get("quality"),
+                event.get("logical_id"),
             )
-            return False
-        logger.info(
-            "Feature 46 event created: %s | category=%s title=%r season=%s episode=%s quality=%s",
-            event["event_id"],
-            category,
-            event.get("title"),
-            event.get("season"),
-            event.get("episode_code"),
-            event.get("quality"),
-        )
-        if event["state"] == "BATCH_PENDING":
-            # A logical item may already be in an OPEN batch, or currently
-            # PROCESSING / READY / PUBLISHED. In the latter cases, this upload
-            # is a late arrival and must update the existing logical batch and
-            # message instead of spawning a new OPEN batch.
-            open_batch = await handle[BATCHES_COLLECTION].find_one(
-                {"logical_id": event["logical_id"], "state": "OPEN"}
-            )
-            if open_batch is not None:
-                # Existing open batch: add to it (restarts quiet window).
-                await _enqueue_batch_event(
-                    event, settings, "series" if category == "series" else "movie"
+            if event["state"] == "BATCH_PENDING":
+                # A logical item may already be in an OPEN batch, or currently
+                # PROCESSING / READY / PUBLISHED. In the latter cases, this upload
+                # is a late arrival and must update the existing logical batch and
+                # message instead of spawning a new OPEN batch.
+                open_batch = await handle[BATCHES_COLLECTION].find_one(
+                    {"logical_id": event["logical_id"], "state": "OPEN"}
                 )
-            else:
-                active_batch = await handle[BATCHES_COLLECTION].find_one(
-                    {
-                        "logical_id": event["logical_id"],
-                        "state": {"$in": ["PROCESSING", "READY", "PUBLISHED"]},
-                    }
-                )
-                if active_batch is not None:
-                    await handle[EVENTS_COLLECTION].update_one(
-                        {"event_id": event["event_id"]},
-                        {"$set": {"state": "LATE_PENDING"}},
-                    )
-                    await _flag_late_arrival(event)
-                else:
+                if open_batch is not None:
+                    # Existing open batch: add to it (restarts quiet window).
                     await _enqueue_batch_event(
                         event, settings, "series" if category == "series" else "movie"
                     )
+                else:
+                    active_batch = await handle[BATCHES_COLLECTION].find_one(
+                        {
+                            "logical_id": event["logical_id"],
+                            "state": {"$in": ["PROCESSING", "READY", "PUBLISHED"]},
+                        }
+                    )
+                    if active_batch is not None:
+                        await handle[EVENTS_COLLECTION].update_one(
+                            {"event_id": event["event_id"]},
+                            {"$set": {"state": "LATE_PENDING"}},
+                        )
+                        await _flag_late_arrival(event)
+                    else:
+                        await _enqueue_batch_event(
+                            event, settings, "series" if category == "series" else "movie"
+                        )
         return True
     except Exception:
         logger.exception("Failed to register Feature 46 upload event")
@@ -1745,16 +1952,27 @@ async def _enqueue_batch_event(
         cap = existing.get("max_window_end") or (now + timedelta(seconds=max_wait))
         # Restart the quiet window on new activity, but never past the cap.
         window_end = min(now + timedelta(seconds=quiet), cap)
+        existing_ids = list(existing.get("event_ids") or [])
+        if event["event_id"] not in existing_ids:
+            existing_ids.append(event["event_id"])
+        existing_qualities = list(existing.get("quality_variants") or [])
+        ev_q = clean_metadata_value(event.get("quality"))
+        if ev_q and ev_q not in existing_qualities:
+            existing_qualities.append(ev_q)
+        update_fields: Dict[str, Any] = {
+            "window_end": window_end,
+            "updated_at": now,
+            "last_event_at": now,
+            "event_count": len(existing_ids),
+            "quality_variants": existing_qualities,
+        }
+        if not existing.get("year") and event.get("year"):
+            update_fields["year"] = event.get("year")
         await handle[BATCHES_COLLECTION].update_one(
             {"_id": existing["_id"]},
             {
                 "$addToSet": {"event_ids": event["event_id"]},
-                "$set": {
-                    "window_end": window_end,
-                    "updated_at": now,
-                    "last_event_at": now,
-                    "event_count": len(existing.get("event_ids") or []) + 1,
-                },
+                "$set": update_fields,
             },
         )
         logger.info(
@@ -1783,14 +2001,17 @@ async def _enqueue_batch_event(
     batch_id = "bat_" + hashlib.sha256(
         f"{logical_id}|{now.timestamp()}".encode()
     ).hexdigest()[:20]
-    doc = {
+    ev_q = clean_metadata_value(event.get("quality"))
+    doc_on_insert = {
         "batch_id": batch_id,
         "logical_id": logical_id,
         "kind": kind,
         "series_key": series_key_value,
         "series_title": event.get("title"),
+        "year": clean_metadata_value(event.get("year")),
+        "metadata_id": clean_metadata_value(event.get("metadata_id") or event.get("imdb_id")),
         "season": season,
-        "event_ids": [event["event_id"]],
+        "quality_variants": [ev_q] if ev_q else [],
         "state": "OPEN",
         "window_end": now + timedelta(seconds=quiet),
         "max_window_end": now + timedelta(seconds=max_wait),
@@ -1802,7 +2023,14 @@ async def _enqueue_batch_event(
         "updated_at": now,
     }
     try:
-        await handle[BATCHES_COLLECTION].insert_one(doc)
+        await handle[BATCHES_COLLECTION].update_one(
+            query,
+            {
+                "$setOnInsert": doc_on_insert,
+                "$addToSet": {"event_ids": event["event_id"]},
+            },
+            upsert=True,
+        )
         logger.info(
             "Feature 46 batch created: %s for %s (%s quiet=%ss max_wait=%ss)",
             batch_id,
@@ -1979,17 +2207,40 @@ async def process_due_batches(bot=None, limit: int = 10) -> int:
             episode_count = (
                 len(episode_variant_map(events)) if kind == "series" else len(events)
             )
+            resolved_year = (
+                clean_metadata_value(events[0].get("year"))
+                or clean_metadata_value((metadata or {}).get("year"))
+                or clean_metadata_value(batch.get("year"))
+            )
+            resolved_meta_id = clean_metadata_value((metadata or {}).get("imdb_id"))
+            logical_with_meta = (
+                logical_movie_id(events[0], metadata) if kind == "movie" else batch.get("logical_id")
+            )
+            all_qualities = sorted(
+                {clean_metadata_value(e.get("quality")) for e in events if e.get("quality")},
+                key=_quality_sort_key,
+            )
+            # Check if any events arrived after our re-read
+            post_check = await handle[BATCHES_COLLECTION].find_one({"_id": batch["_id"]})
+            post_ids = set((post_check or {}).get("event_ids") or [])
+            included_ids = {e["event_id"] for e in events}
+            still_has_late = bool(post_ids - included_ids)
             await handle[BATCHES_COLLECTION].update_one(
                 {"_id": batch["_id"]},
                 {
                     "$set": {
                         "state": "READY",
                         "payload": payload,
+                        "year": resolved_year,
+                        "metadata_id": resolved_meta_id,
+                        "logical_id_with_meta": logical_with_meta,
+                        "quality_variants": all_qualities,
                         "metadata_failed": not bool(metadata),
                         "metadata_source": events[0].get("metadata_source") or "",
                         "metadata_error": events[0].get("metadata_error") or "",
                         "episode_count": episode_count,
                         "revision": revision,
+                        "has_late_arrivals": still_has_late,
                         "updated_at": _now(),
                     }
                 },
@@ -2032,6 +2283,7 @@ async def process_late_updates(bot=None, limit: int = 10) -> int:
     if bot is None:
         return 0
     processed = 0
+    deferred_batch_ids = set()
     for _ in range(limit):
         batch = await handle[BATCHES_COLLECTION].find_one_and_update(
             {
@@ -2045,8 +2297,14 @@ async def process_late_updates(bot=None, limit: int = 10) -> int:
         )
         if not batch:
             break
+        if batch.get("batch_id") in deferred_batch_ids:
+            await handle[BATCHES_COLLECTION].update_one(
+                {"_id": batch["_id"]},
+                {"$set": {"late_state": "IDLE"}},
+            )
+            break
         try:
-            event_ids = batch.get("event_ids") or []
+            event_ids = list(batch.get("event_ids") or [])
             cursor = handle[EVENTS_COLLECTION].find({"event_id": {"$in": event_ids}})
             events = [event async for event in cursor]
             if not events:
@@ -2059,17 +2317,26 @@ async def process_late_updates(bot=None, limit: int = 10) -> int:
             metadata = await resolve_metadata(events[0], settings)
             payload = build_payload(batch["batch_id"], kind, events, metadata, settings, bot)
             revision = int(batch.get("revision") or 0) + 1
+            batch["_defer_late_retry"] = False
             edited = await _edit_existing_deliveries(
                 batch, payload, settings, bot, revision
             )
-            if not edited:
+            defer_retry = bool(batch.pop("_defer_late_retry", False))
+            if defer_retry and batch.get("batch_id"):
+                deferred_batch_ids.add(batch["batch_id"])
+            if not edited and not defer_retry:
                 # No message to edit (never sent, or Telegram refused): fall
                 # back to one controlled update delivery, never per-file spam.
                 await _create_deliveries(
                     f"{batch['batch_id']}_r{revision}", payload, settings
                 )
+                await process_deliveries(bot)
             episode_count = (
                 len(episode_variant_map(events)) if kind == "series" else len(events)
+            )
+            all_qualities = sorted(
+                {clean_metadata_value(e.get("quality")) for e in events if e.get("quality")},
+                key=_quality_sort_key,
             )
             await handle[BATCHES_COLLECTION].update_one(
                 {"_id": batch["_id"]},
@@ -2078,22 +2345,25 @@ async def process_late_updates(bot=None, limit: int = 10) -> int:
                         "revision": revision,
                         "payload": payload,
                         "episode_count": episode_count,
+                        "quality_variants": all_qualities,
                         "late_state": "IDLE",
-                        "has_late_arrivals": False,
+                        "has_late_arrivals": defer_retry,
                         "updated_at": _now(),
                     }
                 },
             )
-            for event in events:
-                if event.get("state") == "LATE_PENDING":
-                    await _mark_event_state(
-                        event["event_id"], "BATCHED", batch_id=batch["batch_id"]
-                    )
+            if not defer_retry:
+                for event in events:
+                    if event.get("state") == "LATE_PENDING":
+                        await _mark_event_state(
+                            event["event_id"], "BATCHED", batch_id=batch["batch_id"]
+                        )
             logger.info(
-                "Feature 46 late update applied: %s revision=%s edited_destinations=%s",
+                "Feature 46 late update applied: %s revision=%s edited_destinations=%s defer_retry=%s",
                 batch.get("batch_id"),
                 revision,
                 edited,
+                defer_retry,
             )
             processed += 1
         except Exception:
@@ -2159,10 +2429,19 @@ async def _edit_existing_deliveries(
     MessageNotModified = _pyrogram_message_not_modified()
 
     message_ids = dict(batch.get("message_ids") or {})
+    edit_attempts = dict(batch.get("edit_attempts") or {})
     updated: List[str] = []
+    needs_recovery: List[str] = []
     captions = payload.get("captions") or []
+    owner_pattern = f"^{re.escape(str(batch.get('batch_id') or ''))}(_r\\d+)?$"
+
     for destination in ("channel", "group"):
         if not captions:
+            continue
+        if not settings.get(f"{destination}_enabled"):
+            continue
+        chat_ref = _chat_ref(settings.get(f"{destination}_id"))
+        if not chat_ref:
             continue
         message_id = message_ids.get(destination)
         if not message_id:
@@ -2170,10 +2449,11 @@ async def _edit_existing_deliveries(
             # was not yet populated or came from an earlier revision.
             sent_delivery = await handle[DELIVERIES_COLLECTION].find_one(
                 {
-                    "owner_id": {"$regex": f"^{re.escape(str(batch.get('batch_id') or ''))}(_r\\d+)?$"},
+                    "owner_id": {"$regex": owner_pattern},
                     "destination_type": destination,
                     "status": "SENT",
-                }
+                },
+                sort=[("sent_at", -1)],
             )
             if sent_delivery and sent_delivery.get("message_id") is not None:
                 message_id = sent_delivery.get("message_id")
@@ -2183,12 +2463,11 @@ async def _edit_existing_deliveries(
                     {"$set": {f"message_ids.{destination}": int(message_id)}},
                 )
         if not message_id:
-            # If the initial delivery is still PENDING / RETRY_PENDING in the
-            # queue, update its payload in place instead of spawning a second
-            # _r{revision} delivery row.
+            # If a delivery is still PENDING / RETRY_PENDING in the queue,
+            # update its payload in place instead of spawning a second row.
             pending_delivery = await handle[DELIVERIES_COLLECTION].find_one(
                 {
-                    "owner_id": batch.get("batch_id"),
+                    "owner_id": {"$regex": owner_pattern},
                     "destination_type": destination,
                     "status": {"$in": ["PENDING", "RETRY_PENDING"]},
                 }
@@ -2207,10 +2486,21 @@ async def _edit_existing_deliveries(
                     },
                 )
                 updated.append(destination)
+                continue
+            in_flight_delivery = await handle[DELIVERIES_COLLECTION].find_one(
+                {
+                    "owner_id": {"$regex": owner_pattern},
+                    "destination_type": destination,
+                    "status": "PROCESSING",
+                }
+            )
+            if in_flight_delivery:
+                batch["_defer_late_retry"] = True
+                updated.append(destination)
+                continue
+            needs_recovery.append(destination)
             continue
-        chat_ref = _chat_ref(settings.get(f"{destination}_id"))
-        if not chat_ref:
-            continue
+
         caption = captions[0]
         markup = _build_markup(
             {
@@ -2220,6 +2510,7 @@ async def _edit_existing_deliveries(
             }
         )
         edited = False
+        failure_category = ""
         try:
             await bot.edit_message_caption(
                 chat_id=chat_ref,
@@ -2241,47 +2532,109 @@ async def _edit_existing_deliveries(
                     destination,
                     safe_error_text(exc),
                 )
+                batch["_defer_late_retry"] = True
+                updated.append(destination)
                 continue
+            elif isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+                failure_category = "transient"
+                logger.warning(
+                    "Feature 46 live edit transient network error (%s/%s): %s",
+                    batch.get("batch_id"),
+                    destination,
+                    safe_error_text(exc),
+                )
+            elif classify_telegram_error(exc) == "permanent":
+                failure_category = "permanent"
+                logger.warning(
+                    "Feature 46 live edit permanent error (%s/%s): %s",
+                    batch.get("batch_id"),
+                    destination,
+                    safe_error_text(exc),
+                )
             else:
                 # The original notification may have been delivered as text (the
                 # poster failed, which must never block delivery), so a caption
                 # edit is impossible. Fall back to editing the text in place.
-                try:
-                    await bot.edit_message_text(
-                        chat_id=chat_ref,
-                        message_id=int(message_id),
-                        text=caption,
-                        parse_mode=html_parse_mode,
-                        reply_markup=markup,
-                        disable_web_page_preview=True,
-                    )
-                    edited = True
-                except MessageNotModified:
-                    edited = True
-                except Exception as text_exc:
-                    if "MESSAGE_NOT_MODIFIED" in str(text_exc).upper():
-                        edited = True
-                    else:
-                        category = classify_telegram_error(text_exc)
-                        logger.warning(
-                            "Feature 46 live edit failed (%s/%s, %s): %s",
-                            batch.get("batch_id"),
-                            destination,
-                            category,
-                            safe_error_text(text_exc),
+                if hasattr(bot, "edit_message_text"):
+                    try:
+                        await bot.edit_message_text(
+                            chat_id=chat_ref,
+                            message_id=int(message_id),
+                            text=caption,
+                            parse_mode=html_parse_mode,
+                            reply_markup=markup,
+                            disable_web_page_preview=True,
                         )
-                        if category == "permanent":
-                            # Message is gone or not editable: drop the stale id so the
-                            # fallback path records a new one instead of retrying forever.
-                            message_ids.pop(destination, None)
-                            await handle[BATCHES_COLLECTION].update_one(
-                                {"_id": batch["_id"]}, {"$set": {"message_ids": message_ids}}
+                        edited = True
+                    except MessageNotModified:
+                        edited = True
+                    except Exception as text_exc:
+                        if "MESSAGE_NOT_MODIFIED" in str(text_exc).upper():
+                            edited = True
+                        elif classify_telegram_error(text_exc) == "flood":
+                            batch["_defer_late_retry"] = True
+                            updated.append(destination)
+                            continue
+                        else:
+                            failure_category = classify_telegram_error(text_exc)
+                            logger.warning(
+                                "Feature 46 live edit failed (%s/%s, %s): %s",
+                                batch.get("batch_id"),
+                                destination,
+                                failure_category,
+                                safe_error_text(text_exc),
                             )
+                else:
+                    failure_category = classify_telegram_error(exc)
+
         if not edited:
+            if failure_category == "permanent":
+                message_ids.pop(destination, None)
+                edit_attempts[destination] = 0
+                await handle[BATCHES_COLLECTION].update_one(
+                    {"_id": batch["_id"]},
+                    {
+                        "$set": {
+                            "message_ids": message_ids,
+                            "edit_attempts": edit_attempts,
+                        }
+                    },
+                )
+                needs_recovery.append(destination)
+            else:
+                attempts_now = int(edit_attempts.get(destination) or 0) + 1
+                edit_attempts[destination] = attempts_now
+                if attempts_now >= 3:
+                    # Exhausted transient edit retries: recover safely once
+                    message_ids.pop(destination, None)
+                    edit_attempts[destination] = 0
+                    await handle[BATCHES_COLLECTION].update_one(
+                        {"_id": batch["_id"]},
+                        {
+                            "$set": {
+                                "message_ids": message_ids,
+                                "edit_attempts": edit_attempts,
+                            }
+                        },
+                    )
+                    needs_recovery.append(destination)
+                else:
+                    await handle[BATCHES_COLLECTION].update_one(
+                        {"_id": batch["_id"]},
+                        {"$set": {"edit_attempts": edit_attempts}},
+                    )
+                    batch["_defer_late_retry"] = True
+                    updated.append(destination)
             continue
+
+        edit_attempts[destination] = 0
+        await handle[BATCHES_COLLECTION].update_one(
+            {"_id": batch["_id"]},
+            {"$set": {"edit_attempts": edit_attempts}},
+        )
         await handle[DELIVERIES_COLLECTION].update_one(
             {
-                "owner_id": batch["batch_id"],
+                "owner_id": {"$regex": owner_pattern},
                 "destination_type": destination,
             },
             {
@@ -2295,6 +2648,39 @@ async def _edit_existing_deliveries(
             },
         )
         updated.append(destination)
+
+    if needs_recovery:
+        for dest in needs_recovery:
+            existing_pending = await handle[DELIVERIES_COLLECTION].find_one(
+                {
+                    "owner_id": {"$regex": owner_pattern},
+                    "destination_type": dest,
+                    "status": {"$in": ["PENDING", "RETRY_PENDING"]},
+                }
+            )
+            if existing_pending:
+                await handle[DELIVERIES_COLLECTION].update_one(
+                    {"_id": existing_pending["_id"]},
+                    {
+                        "$set": {
+                            "caption": captions[0],
+                            "poster": payload.get("poster") or "",
+                            "buttons": payload.get("buttons") or [],
+                            "revision": revision,
+                            "updated_at": _now(),
+                        }
+                    },
+                )
+            else:
+                dest_settings = dict(settings)
+                for other_dest in ("channel", "group"):
+                    dest_settings[f"{other_dest}_enabled"] = (other_dest == dest)
+                await _create_deliveries(
+                    f"{batch['batch_id']}_r{revision}", payload, dest_settings
+                )
+            updated.append(dest)
+        await process_deliveries(bot)
+
     return updated
 
 
@@ -2611,13 +2997,17 @@ async def _flag_late_arrival(event: Dict[str, Any]) -> None:
     if not logical_id:
         return
     try:
+        add_to_set: Dict[str, Any] = {"event_ids": event["event_id"]}
+        if event.get("quality"):
+            add_to_set["quality_variants"] = event.get("quality")
         await handle[BATCHES_COLLECTION].update_many(
             {"logical_id": logical_id, "state": {"$in": ["PROCESSING", "READY", "PUBLISHED"]}},
             {
-                "$addToSet": {"event_ids": event["event_id"]},
+                "$addToSet": add_to_set,
                 "$set": {
                     "has_late_arrivals": True,
                     "late_state": "IDLE",
+                    "late_retry_count": 0,
                     "updated_at": _now(),
                 },
             },
@@ -2652,6 +3042,50 @@ async def recover_pending_work(stale_minutes: int = 10) -> None:
             {"late_state": "PROCESSING"},
             {"$set": {"late_state": "IDLE"}},
         )
+        # Consolidate any duplicate active batches sharing the same logical_id
+        active_batches = await handle[BATCHES_COLLECTION].find(
+            {"state": {"$in": ["OPEN", "PROCESSING", "READY", "PUBLISHED"]}}
+        ).to_list(length=500)
+        by_logical: Dict[str, List[Dict[str, Any]]] = {}
+        for b in active_batches:
+            lid = b.get("logical_id")
+            if lid:
+                by_logical.setdefault(str(lid), []).append(b)
+        for lid, group in by_logical.items():
+            if len(group) <= 1:
+                continue
+            group.sort(
+                key=lambda doc: (
+                    0 if doc.get("message_ids") else 1,
+                    0 if doc.get("state") in ("PUBLISHED", "READY") else 1,
+                    str(doc.get("created_at") or ""),
+                )
+            )
+            primary = group[0]
+            merged_events = list(primary.get("event_ids") or [])
+            merged_qualities = list(primary.get("quality_variants") or [])
+            added_new = False
+            for dup in group[1:]:
+                for eid in dup.get("event_ids") or []:
+                    if eid not in merged_events:
+                        merged_events.append(eid)
+                        added_new = True
+                for q in dup.get("quality_variants") or []:
+                    if q and q not in merged_qualities:
+                        merged_qualities.append(q)
+                await handle[BATCHES_COLLECTION].delete_one({"_id": dup["_id"]})
+            update_fields: Dict[str, Any] = {
+                "event_ids": merged_events,
+                "quality_variants": merged_qualities,
+                "updated_at": _now(),
+            }
+            if added_new and primary.get("state") in ("PUBLISHED", "READY"):
+                update_fields["has_late_arrivals"] = True
+                update_fields["late_state"] = "IDLE"
+            await handle[BATCHES_COLLECTION].update_one(
+                {"_id": primary["_id"]},
+                {"$set": update_fields},
+            )
     except Exception:
         logger.exception("Feature 46 recovery failed")
 

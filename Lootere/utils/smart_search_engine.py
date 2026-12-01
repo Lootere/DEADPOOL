@@ -63,8 +63,8 @@ _PROMO_BRACKET_KEYWORDS_RE = re.compile(
 )
 
 _METADATA_KEEP_IN_BRACKETS_RE = re.compile(
-    r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|e\d{1,3}\s*s\d{1,2}|season\s*\d+|episode\s*\d+|"
-    r"480\s*p|720\s*p|1080\s*p|1440\s*p|2160\s*p|4\s*k|8\s*k|"
+    r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|e\d{1,3}\s*s\d{1,2}|season\s*\d+|episode\s*\d+|\d{1,2}\s*x\s*\d{1,3}|"
+    r"360\s*p|480\s*p|540\s*p|720\s*p|1080\s*p|1440\s*p|2160\s*p|4\s*k|8\s*k|"
     r"hindi|english|tamil|telugu|malayalam|kannada|punjabi|marathi|gujarati|"
     r"bengali|dual\s*audio|multi\s*audio|(?:19[5-9]\d|20[0-2]\d|2030))\b"
 )
@@ -105,9 +105,9 @@ _SERIES_PATTERNS = (
         r"(?:^|[\s._+\-\[\(])Season[\s._+\-]*0*(?P<season>\d{1,2})[\s._+\-:;|]*(?:Episode|Ep\.?|E)[\s._+\-]*0*(?P<episode>\d{1,3})(?=$|[\s._+\-\]\)])",
         flags=re.IGNORECASE,
     ),
-    # 1x02
+    # 1x02, 01x02
     re.compile(
-        r"(?:^|[\s._+\-\[\(])(?P<season>\d{1,2})\s*[xX]\s*(?P<episode>\d{1,3})(?=$|[\s._+\-\]\)])",
+        r"(?:^|[\s._+\-\[\(])0*(?P<season>\d{1,2})\s*[xX]\s*0*(?P<episode>\d{1,3})(?=$|[\s._+\-\]\)])",
         flags=re.IGNORECASE,
     ),
 )
@@ -130,6 +130,7 @@ _QUALITY_PATTERNS: Sequence[Tuple[re.Pattern, str]] = (
     (re.compile(r"(?:^|[\s._+\-\[\(])1440\s*p(?=$|[\s._+\-\]\)])", re.I), "1440p"),
     (re.compile(r"(?:^|[\s._+\-\[\(])1080\s*p(?=$|[\s._+\-\]\)])", re.I), "1080p"),
     (re.compile(r"(?:^|[\s._+\-\[\(])720\s*p(?=$|[\s._+\-\]\)])", re.I), "720p"),
+    (re.compile(r"(?:^|[\s._+\-\[\(])540\s*p(?=$|[\s._+\-\]\)])", re.I), "540p"),
     (re.compile(r"(?:^|[\s._+\-\[\(])480\s*p(?=$|[\s._+\-\]\)])", re.I), "480p"),
     (re.compile(r"(?:^|[\s._+\-\[\(])360\s*p(?=$|[\s._+\-\]\)])", re.I), "360p"),
 )
@@ -358,8 +359,12 @@ def parse_smart_media_item(
 
     first_anchor = min(anchors) if anchors else None
 
-    # 5. Extract Language ONLY from the metadata zone (or trailing tokens), never from inside the title phrase
+    # 5. Extract Language ONLY from the metadata zone (or trailing/bracketed tokens), never from inside the title phrase
     language_search_zone = cleaned[first_anchor:] if first_anchor is not None else ""
+    if first_anchor is not None:
+        pre_brackets = re.findall(r"[\[\(\{]([^\]\)\}]{1,40})[\]\)\}]", cleaned[:first_anchor])
+        if pre_brackets:
+            language_search_zone = f"{language_search_zone} {' '.join(pre_brackets)}".strip()
     if not language_search_zone:
         # Check if original raw name had bracketed language or trailing language after at least one title word
         tokens = cleaned.split()
@@ -384,6 +389,18 @@ def parse_smart_media_item(
     # 6. Extract Clean Title
     if first_anchor is not None:
         raw_title_candidate = cleaned[:first_anchor]
+        def _strip_pre_anchor_lang_bracket(match: re.Match) -> str:
+            inner = match.group(1)
+            for lang_pattern, _ in _LANGUAGE_PATTERNS:
+                if lang_pattern.search(inner):
+                    return " "
+            return match.group(0)
+        raw_title_candidate = re.sub(
+            r"[\[\(\{]([^\]\)\}]{1,40})[\]\)\}]",
+            _strip_pre_anchor_lang_bracket,
+            raw_title_candidate,
+        )
+        raw_title_candidate = _TECHNICAL_JUNK_RE.sub(" ", raw_title_candidate)
     else:
         raw_title_candidate = cleaned
         # Strip any detected trailing language or technical tokens from raw_title_candidate
