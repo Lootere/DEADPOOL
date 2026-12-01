@@ -575,11 +575,18 @@ class MultiMongoDBManager:
 
         async def query_node(node: DatabaseNode):
             try:
-                cursor = node.collection.find(mongo_filter)
-                if sort_by in sort_fields and sort_fields[sort_by]:
-                    cursor.sort(*sort_fields[sort_by])
-                docs = await cursor.to_list(length=fetch_limit)
                 count = await node.collection.count_documents(mongo_filter)
+                if count <= 0:
+                    return [], 0
+                cursor = node.collection.find(mongo_filter)
+                if sort_by == "season":
+                    # Must retrieve all matching docs from this node so global numeric
+                    # season/episode sorting runs across the complete result set before pagination.
+                    docs = await cursor.to_list(length=count)
+                else:
+                    if sort_by in sort_fields and sort_fields[sort_by]:
+                        cursor.sort(*sort_fields[sort_by])
+                    docs = await cursor.to_list(length=fetch_limit)
                 return docs, count
             except Exception as e:
                 logger.warning(f"Search query error on DB '{node.name}': {mask_mongo_uri(str(e))}")
@@ -603,17 +610,7 @@ class MultiMongoDBManager:
                     seen_ids.add(file_id)
                     all_docs.append(MultiDBMediaDocument(doc))
 
-        # Apply global sorting across merged results
-        if sort_by == "title":
-            all_docs.sort(key=lambda d: d.get("file_name", "").lower())
-        elif sort_by == "size":
-            all_docs.sort(key=lambda d: d.get("file_size", 0), reverse=True)
-        elif sort_by == "size_asc":
-            all_docs.sort(key=lambda d: d.get("file_size", 0))
-        elif sort_by == "season" and season_sort_fn:
-            all_docs.sort(key=lambda d: season_sort_fn(d.get("file_name", "")))
-
-        # Clean display names and banned words
+        # Clean display names and banned words before global sorting
         for file in all_docs:
             name = file.get("file_name", "")
             if banned_words:
@@ -624,13 +621,29 @@ class MultiMongoDBManager:
                 name = clean_display_fn(name)
             file["file_name"] = name
 
-        # Slice current page
+        # Apply global sorting across merged results BEFORE slicing any page
+        if sort_by == "title":
+            all_docs.sort(key=lambda d: d.get("file_name", "").lower())
+        elif sort_by == "size":
+            all_docs.sort(key=lambda d: d.get("file_size", 0), reverse=True)
+        elif sort_by == "size_asc":
+            all_docs.sort(key=lambda d: d.get("file_size", 0))
+        elif sort_by == "season":
+            if season_sort_fn is None:
+                from Lootere.utils.smart_search_engine import series_sort_key
+                sort_key_fn = series_sort_key
+            else:
+                sort_key_fn = season_sort_fn
+            all_docs.sort(key=sort_key_fn)
+
+        # Slice current page after global sorting
         page_results = all_docs[offset : offset + max_results]
+        effective_total = len(all_docs) if sort_by == "season" else max(total_matched, len(all_docs))
         next_offset = offset + max_results
-        if next_offset >= len(all_docs) and next_offset >= total_matched:
+        if next_offset >= effective_total:
             next_offset = ""
 
-        return page_results, next_offset, max(total_matched, len(all_docs))
+        return page_results, next_offset, effective_total
 
     async def _query_single_node(
         self,
@@ -644,33 +657,53 @@ class MultiMongoDBManager:
         clean_display_fn: Optional[Any] = None,
         season_sort_fn: Optional[Any] = None,
     ) -> Tuple[List[MultiDBMediaDocument], Union[int, str], int]:
-        """Query a single node with standard pagination."""
+        """Query a single node with global episode sorting before pagination."""
         try:
             total_results = await node.collection.count_documents(mongo_filter)
+            if total_results <= 0:
+                return [], "", 0
             cursor = node.collection.find(mongo_filter)
-            if sort_by in sort_fields and sort_fields[sort_by]:
-                cursor.sort(*sort_fields[sort_by])
-            cursor.skip(offset).limit(max_results)
-            raw_docs = await cursor.to_list(length=max_results)
-            
-            docs = [MultiDBMediaDocument(d) for d in raw_docs]
-            for file in docs:
-                name = file.get("file_name", "")
-                if banned_words:
-                    for banned_word in banned_words:
-                        pattern = re.compile(re.escape(banned_word), re.IGNORECASE)
-                        name = pattern.sub('', name).strip()
-                if clean_display_fn:
-                    name = clean_display_fn(name)
-                file["file_name"] = name
+            if sort_by == "season":
+                raw_docs = await cursor.to_list(length=total_results)
+                docs = [MultiDBMediaDocument(d) for d in raw_docs]
+                for file in docs:
+                    name = file.get("file_name", "")
+                    if banned_words:
+                        for banned_word in banned_words:
+                            pattern = re.compile(re.escape(banned_word), re.IGNORECASE)
+                            name = pattern.sub('', name).strip()
+                    if clean_display_fn:
+                        name = clean_display_fn(name)
+                    file["file_name"] = name
+                if season_sort_fn is None:
+                    from Lootere.utils.smart_search_engine import series_sort_key
+                    sort_key_fn = series_sort_key
+                else:
+                    sort_key_fn = season_sort_fn
+                docs.sort(key=sort_key_fn)
+                total_results = len(docs)
+                page_docs = docs[offset : offset + max_results]
+            else:
+                if sort_by in sort_fields and sort_fields[sort_by]:
+                    cursor.sort(*sort_fields[sort_by])
+                cursor.skip(offset).limit(max_results)
+                raw_docs = await cursor.to_list(length=max_results)
 
-            if sort_by == "season" and season_sort_fn:
-                docs.sort(key=lambda d: season_sort_fn(d.get("file_name", "")))
+                page_docs = [MultiDBMediaDocument(d) for d in raw_docs]
+                for file in page_docs:
+                    name = file.get("file_name", "")
+                    if banned_words:
+                        for banned_word in banned_words:
+                            pattern = re.compile(re.escape(banned_word), re.IGNORECASE)
+                            name = pattern.sub('', name).strip()
+                    if clean_display_fn:
+                        name = clean_display_fn(name)
+                    file["file_name"] = name
 
             next_offset = offset + max_results
             if next_offset >= total_results:
                 next_offset = ""
-            return docs, next_offset, total_results
+            return page_docs, next_offset, total_results
         except Exception as e:
             logger.exception(f"Single node query error on '{node.name}': {mask_mongo_uri(str(e))}")
             return [], "", 0

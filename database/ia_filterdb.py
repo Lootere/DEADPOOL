@@ -126,21 +126,19 @@ def _clean_display_file_name(file_name):
     return text or str(file_name)
 
 
-def _season_sort_key(file_name):
-    """Sort season packs first, then episode numbers naturally."""
-    text = _clean_display_file_name(file_name).lower()
-    combined_episode = re.search(r"\bs0*(\d+)\s*e0*(\d+)\b", text)
-    season_match = re.search(r"\b(?:season|s)\s*0*(\d+)\b", text)
-    episode_match = re.search(r"\b(?:episode|ep|e)\s*0*(\d+)\b", text)
-    if combined_episode:
-        season = int(combined_episode.group(1))
-        episode = int(combined_episode.group(2))
-        is_season_pack = 1
-    else:
-        season = int(season_match.group(1)) if season_match else 9999
-        episode = int(episode_match.group(1)) if episode_match else 9999
-        is_season_pack = 0 if season_match and not episode_match else 1
-    return (is_season_pack, season, episode, text)
+def _season_sort_key(file_or_name):
+    """Shared numeric season-wise & episode-wise sort key (accepts a file doc or filename)."""
+    from Lootere.utils.smart_search_engine import series_sort_key
+
+    return series_sort_key(file_or_name)
+
+
+def _clean_search_file_name(file_name, banned_words):
+    cleaned = str(file_name or "")
+    for banned_word in banned_words or ():
+        pattern = re.compile(re.escape(banned_word), re.IGNORECASE)
+        cleaned = pattern.sub('', cleaned).strip()
+    return _clean_display_file_name(cleaned)
 
 
 def _metadata_sort_expression(patterns, default_rank):
@@ -674,66 +672,96 @@ async def get_search_results(
         if next_offset >= total_results:
             next_offset = ''
 
-        operation = "retrieving result page"
-        if sort_by in ("quality", "language"):
-            rank_expression = _metadata_sort_expression(
-                QUALITY_SORT_PATTERNS if sort_by == "quality" else LANGUAGE_SORT_PATTERNS,
-                0 if sort_by == "quality" else 99,
-            )
-            pipeline = [
-                {"$match": mongo_filter},
-                {"$addFields": {"_smart_sort_rank": rank_expression}},
-                {
-                    "$sort": {
-                        "_smart_sort_rank": -1 if sort_by == "quality" else 1,
-                        "file_name": 1,
-                        "_id": 1,
-                    }
-                },
-                {"$skip": offset},
-                {"$limit": max_results},
-                {
-                    "$project": {
-                        "_id": 0,
-                        "file_id": "$_id",
-                    }
-                },
-            ]
-            ranked_ids = await Media.collection.aggregate(pipeline).to_list(
-                length=max_results
-            )
-            file_ids = [document["file_id"] for document in ranked_ids]
-            cursor = Media.find({"file_id": {"$in": file_ids}})
-            files_by_id = {
-                file.file_id: file
-                for file in await cursor.to_list(length=max_results)
-            }
-            files = [
-                files_by_id[file_id]
-                for file_id in file_ids
-                if file_id in files_by_id
-            ]
-        else:
-            cursor = Media.find(mongo_filter)
-            cursor.sort(*sort_fields[sort_by])
-            cursor.skip(offset).limit(max_results)
-            files = await cursor.to_list(length=max_results)
-        logger.info(
-            "Media search page retrieved (collection=%s, query=%r, retrieved=%s, offset=%s, page_size=%s)",
-            COLLECTION_NAME,
-            query,
-            len(files),
-            offset,
-            max_results,
-        )
-        for file in files:
-            for banned_word in banned_words:
-                pattern = re.compile(re.escape(banned_word), re.IGNORECASE)
-                file['file_name'] = pattern.sub('', file['file_name']).strip()
-            file['file_name'] = _clean_display_file_name(file['file_name'])
-
         if sort_by == "season":
-            files.sort(key=lambda file: _season_sort_key(file['file_name']))
+            operation = "retrieving and globally sorting results"
+            full_cache_key = _search_results_cache_key(
+                query, file_type, "__all__", 0, sort_by, filters
+            )
+            all_files = _get_cached_search_results(full_cache_key)
+            if all_files is None:
+                if total_results > 0:
+                    cursor = Media.find(mongo_filter)
+                    all_files = await cursor.to_list(length=total_results)
+                else:
+                    all_files = []
+                for file in all_files:
+                    file['file_name'] = _clean_search_file_name(
+                        file['file_name'], banned_words
+                    )
+                all_files.sort(key=_season_sort_key)
+                if len(all_files) <= 5000:
+                    _cache_search_results(full_cache_key, all_files)
+            total_results = len(all_files)
+            files = all_files[offset : offset + max_results]
+            next_offset = offset + max_results
+            if next_offset >= total_results:
+                next_offset = ''
+            logger.info(
+                "Media search page retrieved (collection=%s, query=%r, retrieved=%s, offset=%s, page_size=%s, total=%s)",
+                COLLECTION_NAME,
+                query,
+                len(files),
+                offset,
+                max_results,
+                total_results,
+            )
+        else:
+            if sort_by in ("quality", "language"):
+                rank_expression = _metadata_sort_expression(
+                    QUALITY_SORT_PATTERNS if sort_by == "quality" else LANGUAGE_SORT_PATTERNS,
+                    0 if sort_by == "quality" else 99,
+                )
+                pipeline = [
+                    {"$match": mongo_filter},
+                    {"$addFields": {"_smart_sort_rank": rank_expression}},
+                    {
+                        "$sort": {
+                            "_smart_sort_rank": -1 if sort_by == "quality" else 1,
+                            "file_name": 1,
+                            "_id": 1,
+                        }
+                    },
+                    {"$skip": offset},
+                    {"$limit": max_results},
+                    {
+                        "$project": {
+                            "_id": 0,
+                            "file_id": "$_id",
+                        }
+                    },
+                ]
+                ranked_ids = await Media.collection.aggregate(pipeline).to_list(
+                    length=max_results
+                )
+                file_ids = [document["file_id"] for document in ranked_ids]
+                cursor = Media.find({"file_id": {"$in": file_ids}})
+                files_by_id = {
+                    file.file_id: file
+                    for file in await cursor.to_list(length=max_results)
+                }
+                files = [
+                    files_by_id[file_id]
+                    for file_id in file_ids
+                    if file_id in files_by_id
+                ]
+            else:
+                cursor = Media.find(mongo_filter)
+                cursor.sort(*sort_fields[sort_by])
+                cursor.skip(offset).limit(max_results)
+                files = await cursor.to_list(length=max_results)
+            logger.info(
+                "Media search page retrieved (collection=%s, query=%r, retrieved=%s, offset=%s, page_size=%s)",
+                COLLECTION_NAME,
+                query,
+                len(files),
+                offset,
+                max_results,
+            )
+            for file in files:
+                file['file_name'] = _clean_search_file_name(
+                    file['file_name'], banned_words
+                )
+
         search_results = (files, next_offset, total_results)
         _cache_search_results(cache_key, search_results)
     except Exception:
@@ -788,7 +816,7 @@ async def get_bad_files(query, file_type=None, filter=False):
     files = await cursor.to_list(length=total_results)
     for file in files:
         file['file_name'] = _clean_display_file_name(file['file_name'])
-    files.sort(key=lambda file: _season_sort_key(file['file_name']))
+    files.sort(key=_season_sort_key)
 
     return files, total_results
 

@@ -4,8 +4,8 @@
   "private": true,
   "description": "RKMOVIESZIP Telegram Filter Bot with Multi-MongoDB Storage Manager and Premium Hub",
   "scripts": {
-    "dev": "python3 app.py",
-    "start": "python3 app.py"
+    "dev": "python3 -u app.py",
+    "start": "python3 -u app.py"
   },
   "dependencies": {}
 }

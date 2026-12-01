@@ -105,9 +105,9 @@ _SERIES_PATTERNS = (
         r"(?:^|[\s._+\-\[\(])Season[\s._+\-]*0*(?P<season>\d{1,2})[\s._+\-:;|]*(?:Episode|Ep\.?|E)[\s._+\-]*0*(?P<episode>\d{1,3})(?=$|[\s._+\-\]\)])",
         flags=re.IGNORECASE,
     ),
-    # 1x02, 01x02
+    # 1x02, 01x02 (avoid matching video resolutions like 1920x1080 or spaced codec tags like "10 x264")
     re.compile(
-        r"(?:^|[\s._+\-\[\(])0*(?P<season>\d{1,2})\s*[xX]\s*0*(?P<episode>\d{1,3})(?=$|[\s._+\-\]\)])",
+        r"(?:^|[\s._+\-\[\(])(?<!\d)0*(?P<season>\d{1,2})[xX]0*(?P<episode>\d{1,3})(?=$|[\s._+\-\]\)])",
         flags=re.IGNORECASE,
     ),
 )
@@ -429,6 +429,83 @@ def parse_smart_media_item(
         size_gb=format_size_gb(resolved_size),
         file_id=str(resolved_file_id) if resolved_file_id is not None else None,
     )
+
+
+_QUALITY_SORT_RANK: Dict[str, int] = {
+    "360p": 1,
+    "480p": 2,
+    "540p": 3,
+    "720p": 4,
+    "1080p": 5,
+    "1080p HQ": 6,
+    "1440p": 7,
+    "2160p": 8,
+    "4K": 8,
+}
+
+
+def _extract_sort_fields(file_or_name: Any) -> Tuple[str, int, str]:
+    """Extract (file_name, file_size, file_id) without mutating the source object."""
+    if isinstance(file_or_name, str):
+        return file_or_name, 0, ""
+    if isinstance(file_or_name, Mapping):
+        name = str(file_or_name.get("file_name") or "")
+        try:
+            size = int(file_or_name.get("file_size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        fid = str(file_or_name.get("file_id") or file_or_name.get("_id") or "")
+        return name, size, fid
+    name = str(getattr(file_or_name, "file_name", "") or "")
+    try:
+        size = int(getattr(file_or_name, "file_size", 0) or 0)
+    except (TypeError, ValueError):
+        size = 0
+    fid = str(getattr(file_or_name, "file_id", "") or getattr(file_or_name, "_id", "") or "")
+    return name, size, fid
+
+
+def series_sort_key(file_or_name: Any) -> Tuple[int, int, int, int, int, str, str]:
+    """Shared numeric sort key for series and general search results.
+
+    Ordering rules:
+    1. Parsed episodes with both season & episode first (bucket 0).
+    2. Partial series metadata (season-only or episode-only) next (bucket 1).
+    3. Unparsed / missing season & episode metadata last (bucket 2) using a stable fallback order.
+    Within each bucket:
+    - Season number (ascending, numeric)
+    - Episode number (ascending, numeric)
+    - Quality rank (ascending: 360p -> 480p -> 540p -> 720p -> 1080p -> 1080p HQ -> 1440p -> 2160p/4K -> unknown)
+    - File size (ascending)
+    - Cleaned filename (casefolded) and file_id as stable tie-breakers
+    """
+    raw_name, size_bytes, file_id = _extract_sort_fields(file_or_name)
+    parsed = parse_smart_media_item(raw_name, file_size=size_bytes)
+
+    has_season = parsed.season is not None
+    has_episode = parsed.episode is not None
+
+    if has_season and has_episode:
+        bucket = 0
+        season_num = int(parsed.season)
+        episode_num = int(parsed.episode)
+    elif has_season or has_episode:
+        bucket = 1
+        season_num = int(parsed.season) if has_season else 999999
+        episode_num = int(parsed.episode) if has_episode else 999999
+    else:
+        bucket = 2
+        season_num = 999999
+        episode_num = 999999
+
+    quality_rank = _QUALITY_SORT_RANK.get(parsed.quality or "", 99)
+    stable_name = (parsed.cleaned_file_name or raw_name).casefold()
+    return (bucket, season_num, episode_num, quality_rank, size_bytes, stable_name, file_id)
+
+
+def sort_search_results(files: Sequence[Any]) -> List[Any]:
+    """Sort an entire search result collection globally using series_sort_key before pagination."""
+    return sorted(files, key=series_sort_key)
 
 
 def format_smart_summary_line(item: SmartMediaMetadata) -> str:

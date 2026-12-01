@@ -8,7 +8,7 @@ import os
 import sys
 import json
 import logging
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import socketserver
 
 logging.basicConfig(
@@ -660,10 +660,15 @@ class BotDashboardHandler(BaseHTTPRequestHandler):
         logger.info(f"{self.client_address[0]} - {args[0]}")
 
 
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def run_server():
-    socketserver.TCPServer.allow_reuse_address = True
-    server = HTTPServer((HOST, PORT), BotDashboardHandler)
+    server = ReusableThreadingHTTPServer((HOST, PORT), BotDashboardHandler)
     logger.info(f"Server started on http://{HOST}:{PORT}")
+    print(f"Server started on http://{HOST}:{PORT}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
