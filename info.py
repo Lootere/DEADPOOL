@@ -77,9 +77,9 @@ MULTIDB_STORAGE_THRESHOLD = float(environ.get('MULTIDB_STORAGE_THRESHOLD', '90.0
 MULTIDB_QUOTA_MB = float(environ.get('MULTIDB_QUOTA_MB', '512.0'))
 
 # Premium Group/Channel Subscription Manager (Feature 4)
-VIP_GROUP_ID = environ.get('VIP_GROUP_ID', '-1002244316214')
-VIP_CHANNEL1_ID = environ.get('VIP_CHANNEL1_ID', '-1002148604082')
-VIP_CHANNEL2_ID = environ.get('VIP_CHANNEL2_ID', '-1002023191399')
+VIP_GROUP_ID = environ.get('VIP_GROUP_ID', '-1002314288291')
+VIP_CHANNEL1_ID = environ.get('VIP_CHANNEL1_ID', '-1002087964739')
+VIP_CHANNEL2_ID = environ.get('VIP_CHANNEL2_ID', '-1002192042126')
 
 #stream link shortner
 STREAM_SITE = (environ.get('STREAM_SITE', 'sharedisklinks.com'))
