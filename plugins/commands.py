@@ -396,7 +396,7 @@ async def start(client, message):
                 buttons.append([sponsor_button])
             reply_markup = InlineKeyboardMarkup(buttons)
             try:
-                m = await message.reply_sticker("CAACAgQAAxkBAAEKeqNlIpmeUoOEsEWOWEiPxPi3hH5q-QACbg8AAuHqsVDaMQeY6CcRojAE")
+                m = await message.reply_sticker("CAACAgQAAxkBAAEC2EhrEtgPuJPRDORHm8G4rtyBo-20JgACSBgAAqbxcR7UGkOq4W6aKB4E")
                 await asyncio.sleep(1)
                 await m.delete()
             except Exception:
@@ -436,7 +436,7 @@ async def start(client, message):
                 buttons.append([sponsor_button])
             reply_markup = InlineKeyboardMarkup(buttons)
             try:
-                m = await message.reply_sticker("CAACAgQAAxkBAAEKeqNlIpmeUoOEsEWOWEiPxPi3hH5q-QACbg8AAuHqsVDaMQeY6CcRojAE")
+                m = await message.reply_sticker("CAACAgQAAxkBAAEC2EhrEtgPuJPRDORHm8G4rtyBo-20JgACSBgAAqbxcR7UGkOq4W6aKB4E")
                 await asyncio.sleep(1)
                 await m.delete()
             except Exception:
@@ -458,7 +458,7 @@ async def start(client, message):
                     disable_web_page_preview=True,
                 )
             return
-        if len(message.command) == 2 and message.command[1] in ["Looteredev"]:
+        if len(message.command) == 2 and message.command[1] in ["krish_rule"]:
             buttons = [[
                         InlineKeyboardButton('⇩ 『 𝐒𝐄𝐍𝐃 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐏𝐑𝐎𝐎𝐅 』', url=f"https://t.me/{OWNER_USER_NAME}")
                       ],[
