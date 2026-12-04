@@ -3,7 +3,7 @@ class script(object):
 <b><blockquote>ᴀᴀ ɢᴀʏᴇ ᴀᴀᴘ? ᴍᴀɪɴ ᴋᴀʙ sᴇ ᴀᴀᴘᴋᴀ ʜɪ ᴡᴀɪᴛ ᴋᴀʀ ʀᴀʜɪ ᴛʜɪ! 🥰
 ʙᴀs ᴀᴘɴɪ ғᴀᴠᴏʀɪᴛᴇ ᴍᴏᴠɪᴇ ʏᴀ sᴇʀɪᴇs ᴋᴀ ɴᴀᴀᴍ ʙᴀᴛᴀᴏ, ᴘᴀʟᴀᴋ ᴊʜᴀᴘᴀᴋᴛᴇ ʜɪ ʜᴀज़ɪʀ ᴋᴀʀ ᴅᴜɴɢɪ! 🎬💫</blockquote></b>
 
-<b><spoiler>🔋 ᴍᴀɪɴᴛᴀɪɴᴇᴅ ʙʏ - <a href=https://t.me/krish_rule>Lₒₒ𝚝ₑᵣₑ™</b></spoiler></a>"""
+<b><spoiler>🔋 ᴍᴀɪɴᴛᴀɪɴᴇᴅ ʙʏ - <a href=https://t.me/krish_rule>Mʀ Kʀɪsʜ™</b></spoiler></a>"""
     
     HELP_TXT = """<b>ʜᴇʏ {} 😉✨,
 यहाँ आपके और ग्रुप ओनर्स के लिए सारे कमांड्स प्यार से सजा कर रखे हैं! नीचे से चुन लो 👇</b>"""
@@ -130,7 +130,7 @@ ____________________________
 
     ABOUT_TXT = """<b>
 ‣ ᴍʏ ɴᴀᴍᴇ : <a href=https://t.me/{}>{}</a>
-‣ ᴄʀᴇᴀᴛᴏʀ : <a href=https://t.me/krish_rule>Mr Krish</a>
+‣ ᴄʀᴇᴀᴛᴏʀ : <a href=https://t.me/krish_rule>Mʀ Kʀɪsʜ™</a>
 ‣ ʟɪʙʀᴀʀʏ : ᴘʏʀᴏɢʀᴀᴍ
 ‣ ʟᴀɴɢᴜᴀɢᴇ : ᴘʏᴛʜᴏɴ
 ‣ ᴅᴀᴛᴀ ʙᴀsᴇ : ᴍᴏɴɢᴏ ᴅʙ
