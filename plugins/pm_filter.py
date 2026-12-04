@@ -2924,7 +2924,7 @@ async def auto_filter(
             if len(message.text) < 100:
                 search = message.text
                 stage = "sending search status"
-                m=await message.reply_sticker(sticker="CAACAgIAAxkBAAEVugJljpdfkszexOUZu8hPjuPKty8ZmAACdxgAAqPjKEmMVSFmXGLogR4E",
+                m=await message.reply_sticker(sticker="CAACAgIAAxkBAAEC2EdrEtgPGg503HY4NygHZJ19vyqPmgACBAEAAladvQreBNF6Zmb3bB4E",
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🅿︎🅻︎🅴︎🅰︎🆂︎🅴︎  🆆︎🅰︎🅸︎🆃︎", url=CHNL_LNK)]]))
                 pending_message = m
                 search = _normalize_conversational_search(search)
@@ -3006,7 +3006,7 @@ async def auto_filter(
             message = msg.message.reply_to_message  # msg will be callback query
             search, files, offset, total_results = spoll[:4]
             search_query = search
-            m=await message.reply_sticker(sticker="CAACAgIAAxkBAAEVugJljpdfkszexOUZu8hPjuPKty8ZmAACdxgAAqPjKEmMVSFmXGLogR4E",
+            m=await message.reply_sticker(sticker="CAACAgIAAxkBAAEC2EdrEtgPGg503HY4NygHZJ19vyqPmgACBAEAAladvQreBNF6Zmb3bB4E",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🅿︎🅻︎🅴︎🅰︎🆂︎🅴︎  🆆︎🅰︎🅸︎🆃︎", url=CHNL_LNK)]]))
             settings = await get_settings(message.chat.id)
         pending_message = m
