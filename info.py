@@ -31,7 +31,7 @@ WELCOME_VID = environ.get("WELCOME_VID", "https://telegra.ph/file/451f038b4e7c2d
 
 #premium imag
 REFFER_PIC = environ.get('REFFER_PIC', 'https://graph.org/file/f75feb19aece0d4badefd.jpg')
-PREMIUM_PIC = environ.get('SUBSCRIPTION', 'https://i.imghippo.com/files/wPdPK1726559453.jpg')
+PREMIUM_PIC = environ.get('SUBSCRIPTION', 'https://i.ibb.co/TDwNSLGF/photo-2026-12-04-14-38-21-7715458230964453392.jpg')
 QR_CODE = environ.get('QR_CODE', 'https://i.ibb.co/9RJnrCD/photo-2026-10-22-01-51-19-7699304231898972176.jpg') # Scanner Code image 
 #refer time, or feffer count
 REFERAL_TIME = int(environ.get('REFERAL_USER_TIME', "2592000")) # set in seconds | already seted 1 month premium
@@ -90,7 +90,7 @@ STREAM_MODE = is_enabled((environ.get('STREAM_MODE', "False")), False)
 
 #verify site api and url
 IS_VERIFY = is_enabled((environ.get('IS_VERIFY', 'True')), False)
-VERIFY_IMG = environ.get("VERIFY_IMG", "https://graph.org/file/1669ab9af68eaa62c3ca4.jpg")
+VERIFY_IMG = environ.get("VERIFY_IMG", "https://i.ibb.co/NnFcgPmV/photo-2026-12-04-14-38-51-7715458351223537688.jpg")
 VERIFY_URL = environ.get('VERIFY_URL', 'shrinkearn.com')
 VERIFY_API = (environ.get('VERIFY_API', 'f5b978c7518219b35b92d5fa35557f80f0c6e6e0'))
 
