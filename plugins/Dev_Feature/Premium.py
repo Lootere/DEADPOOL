@@ -1031,7 +1031,7 @@ async def handle_payment_screenshot_upload(client, message):
         build_admin_review_keyboard,
     )
     user_id = message.from_user.id
-    selection = payment_manager.get_user_plan_selection(user_id)
+    selection = await payment_manager.get_user_plan_selection_async(user_id)
     if not selection:
         return
 
@@ -1107,10 +1107,10 @@ async def cancel_payment_flow_cmd(client, message):
     from Lootere.utils.payment_manager import payment_manager
     from Lootere.utils.subscription_manager import subscription_manager
     uid = message.from_user.id
-    had_user = payment_manager.get_user_plan_selection(uid) is not None
+    had_user = (await payment_manager.get_user_plan_selection_async(uid)) is not None
     had_admin = payment_manager.get_admin_state(uid) is not None
     had_vip_edit = subscription_manager.dest_mgr.get_admin_edit_session(uid) is not None
-    payment_manager.clear_user_plan_selection(uid)
+    await payment_manager.clear_user_plan_selection_async(uid)
     payment_manager.clear_admin_state(uid)
     subscription_manager.dest_mgr.clear_admin_edit_session(uid)
     if had_user or had_admin or had_vip_edit:

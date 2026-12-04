@@ -2314,7 +2314,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
                     plan_name = bp.get("name", plan_name)
                     break
 
-        payment_manager.set_user_plan_selection(
+        await payment_manager.save_user_plan_selection(
             user_id=query.from_user.id,
             product_type=product_type,
             plan_id=plan_id,
@@ -2336,6 +2336,27 @@ async def cb_handler(client: Client, query: CallbackQuery):
         ]
         await _edit_help_page(client, query, instr, InlineKeyboardMarkup(buttons))
         await query.answer("Plan selected! Please upload your payment screenshot.")
+
+    elif query.data.startswith("vip_renew_plan#"):
+        from Lootere.utils.payment_manager import (
+            payment_manager,
+            build_user_payment_instructions_keyboard,
+        )
+        from Lootere.utils.subscription_manager import subscription_manager
+
+        clicking_uid = getattr(getattr(query, "from_user", None), "id", None)
+        ok, instr_or_err, selection = await payment_manager.initiate_vip_renewal_selection(
+            clicking_user_id=clicking_uid,
+            callback_data=query.data,
+            sub_mgr=subscription_manager,
+        )
+        if not ok:
+            return await query.answer(instr_or_err, show_alert=True)
+
+        kb = build_user_payment_instructions_keyboard("group_premium")
+        await _edit_help_page(client, query, instr_or_err, kb)
+        plan_label = selection.get("plan_name", "VIP") if selection else "VIP"
+        await query.answer(f"{plan_label} renewal selected! Upload your payment screenshot.")
 
     elif query.data.startswith("pay_app#"):
         from Lootere.utils.payment_manager import payment_manager, format_review_message_caption

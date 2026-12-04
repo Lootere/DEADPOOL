@@ -999,6 +999,7 @@ class SubscriptionManager:
                         await client.send_message(
                             user_id,
                             get_desi_text("vip_reminder_day_before", user_id=user_id),
+                            reply_markup=build_vip_expiry_renewal_keyboard(self.dest_mgr, user_id=user_id),
                         )
                     except Exception as e:
                         dm_failures += 1
@@ -1022,6 +1023,7 @@ class SubscriptionManager:
                         await client.send_message(
                             user_id,
                             get_desi_text("vip_reminder_expiry_day", user_id=user_id),
+                            reply_markup=build_vip_expiry_renewal_keyboard(self.dest_mgr, user_id=user_id),
                         )
                     except Exception as e:
                         dm_failures += 1
@@ -1066,12 +1068,14 @@ class SubscriptionManager:
                             await client.revoke_chat_invite_link(dest["chat_id"], url)
                         except Exception:
                             pass
+                sub["active_invite_links"] = {}
 
                 if client:
                     try:
                         await client.send_message(
                             user_id,
                             get_desi_text("vip_expired_notice", user_id=user_id),
+                            reply_markup=build_vip_expiry_renewal_keyboard(self.dest_mgr, user_id=user_id),
                         )
                     except Exception:
                         dm_failures += 1
@@ -1080,7 +1084,7 @@ class SubscriptionManager:
                     try:
                         await self.db["destination_subs"].update_one(
                             {"user_id": user_id},
-                            {"$set": {"status": "expired", "updated_at": now}},
+                            {"$set": {"status": "expired", "active_invite_links": {}, "updated_at": now}},
                         )
                     except Exception:
                         pass
@@ -1094,6 +1098,60 @@ class SubscriptionManager:
 
 # Global singleton instance
 subscription_manager = SubscriptionManager()
+
+
+def build_vip_expiry_renewal_keyboard(
+    dest_mgr: Optional[DestinationManager] = None,
+    user_id: Optional[int] = None,
+) -> InlineKeyboardMarkup:
+    """Build vertical direct renewal plan buttons for VIP reminder, expiry-day, and post-removal notifications.
+
+    Reads the current Silver, Gold, and Diamond plan prices dynamically from the persistent VIP Plan Manager.
+    Layout:
+        RENEW SILVER – ₹CURRENT_PRICE
+        RENEW GOLD – ₹CURRENT_PRICE
+        RENEW DIAMOND – ₹CURRENT_PRICE
+    """
+    mgr = dest_mgr if dest_mgr is not None else subscription_manager.dest_mgr
+    buttons: List[List[InlineKeyboardButton]] = []
+    uid_suffix = f"#{int(user_id)}" if user_id is not None else ""
+
+    default_prices = {"silver": "₹35", "gold": "₹49", "diamond": "₹99"}
+    for plan_id in CANONICAL_VIP_PLAN_IDS:
+        plan = mgr.get_plan(plan_id) or {}
+        raw_price = plan.get("price", default_prices.get(plan_id, "₹35"))
+        price_inr = DestinationManager.extract_price_inr(raw_price)
+        label = f"RENEW {plan_id.upper()} – {price_inr}"
+        callback_data = f"vip_renew_plan#{plan_id}{uid_suffix}"
+        buttons.append([InlineKeyboardButton(label, callback_data=callback_data)])
+
+    return InlineKeyboardMarkup(buttons)
+
+
+def parse_vip_renewal_callback(callback_data: str) -> Optional[Tuple[str, Optional[int]]]:
+    """Safely parse a `vip_renew_plan#<plan_id>[#<user_id>]` callback payload.
+
+    Returns (raw_plan_id, target_user_id_or_None) or None if malformed.
+    """
+    if not callback_data or not isinstance(callback_data, str):
+        return None
+    if not callback_data.startswith("vip_renew_plan#"):
+        return None
+    parts = callback_data.split("#")
+    if len(parts) < 2 or len(parts) > 3:
+        return None
+    raw_plan_id = parts[1].strip().lower()
+    if not raw_plan_id:
+        return None
+    target_user_id: Optional[int] = None
+    if len(parts) == 3 and parts[2].strip():
+        raw_uid = parts[2].strip()
+        if not raw_uid.lstrip("-").isdigit():
+            return None
+        target_user_id = int(raw_uid)
+        if target_user_id <= 0:
+            return None
+    return raw_plan_id, target_user_id
 
 
 def build_premium_hub_keyboard():
