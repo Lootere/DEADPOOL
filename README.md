@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://i.imghippo.com/files/ftJV7492xgA.jpg" alt="Lootere-Filter-Bot Logo">
+  <img src="https://i.ibb.co/gbVt1n5r/photo-2026-12-04-08-42-23-7715455499365253148.jpg" alt="Lootere-Filter-Bot Logo">
 </p>
 <h1 align="center">
   Lootere-Filter-Bot
