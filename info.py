@@ -30,7 +30,7 @@ PICS = (environ.get('PICS', 'https://i.ibb.co/gbVt1n5r/photo-2026-12-04-08-42-23
 WELCOME_VID = environ.get("WELCOME_VID", "https://telegra.ph/file/451f038b4e7c2ddd10dc0.mp4")
 
 #premium imag
-REFFER_PIC = environ.get('REFFER_PIC', 'https://graph.org/file/f75feb19aece0d4badefd.jpg')
+REFFER_PIC = environ.get('REFFER_PIC', 'https://i.ibb.co/jNLzTRy/578ad2f4-263b-4bb9-94a7-e4060ae40ac9.jpg')
 PREMIUM_PIC = environ.get('SUBSCRIPTION', 'https://i.ibb.co/TDwNSLGF/photo-2026-12-04-14-38-21-7715458230964453392.jpg')
 QR_CODE = environ.get('QR_CODE', 'https://i.ibb.co/9RJnrCD/photo-2026-10-22-01-51-19-7699304231898972176.jpg') # Scanner Code image 
 #refer time, or feffer count
