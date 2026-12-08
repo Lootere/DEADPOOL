@@ -666,9 +666,20 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def run_server():
+    import threading
     server = ReusableThreadingHTTPServer((HOST, PORT), BotDashboardHandler)
+    if PORT != 8080:
+        try:
+            secondary = ReusableThreadingHTTPServer((HOST, 8080), BotDashboardHandler)
+            t = threading.Thread(target=secondary.serve_forever, daemon=True)
+            t.start()
+            logger.info(f"Secondary health server started on http://{HOST}:8080")
+        except Exception as e:
+            logger.warning(f"Could not bind secondary port 8080: {e}")
+
     logger.info(f"Server started on http://{HOST}:{PORT}")
     print(f"Server started on http://{HOST}:{PORT}", flush=True)
+    print(f"Local:   http://localhost:{PORT}/", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

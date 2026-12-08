@@ -573,15 +573,32 @@ class MultiMongoDBManager:
         # Multi-DB concurrent search
         fetch_limit = offset + (max_results * 4)
 
+        _global_sort_modes = {
+            "season",
+            "latest",
+            "year_desc",
+            "release_desc",
+            "oldest",
+            "year_asc",
+            "release_asc",
+            "title",
+            "a_z",
+            "title_asc",
+            "az",
+            "z_a",
+            "title_desc",
+            "za",
+        }
+
         async def query_node(node: DatabaseNode):
             try:
                 count = await node.collection.count_documents(mongo_filter)
                 if count <= 0:
                     return [], 0
                 cursor = node.collection.find(mongo_filter)
-                if sort_by == "season":
-                    # Must retrieve all matching docs from this node so global numeric
-                    # season/episode sorting runs across the complete result set before pagination.
+                if sort_by in _global_sort_modes:
+                    # Must retrieve all matching docs from this node so global release-year
+                    # and season/episode sorting runs across the complete result set before pagination.
                     docs = await cursor.to_list(length=count)
                 else:
                     if sort_by in sort_fields and sort_fields[sort_by]:
@@ -610,9 +627,11 @@ class MultiMongoDBManager:
                     seen_ids.add(file_id)
                     all_docs.append(MultiDBMediaDocument(doc))
 
-        # Clean display names and banned words before global sorting
+        # Clean display names and banned words before global sorting while preserving _raw_file_name
         for file in all_docs:
             name = file.get("file_name", "")
+            if name:
+                file.setdefault("_raw_file_name", name)
             if banned_words:
                 for banned_word in banned_words:
                     pattern = re.compile(re.escape(banned_word), re.IGNORECASE)
@@ -622,23 +641,24 @@ class MultiMongoDBManager:
             file["file_name"] = name
 
         # Apply global sorting across merged results BEFORE slicing any page
-        if sort_by == "title":
-            all_docs.sort(key=lambda d: d.get("file_name", "").lower())
+        if sort_by in _global_sort_modes:
+            from Lootere.utils.smart_search_engine import series_sort_key, sort_search_results
+            if (
+                season_sort_fn is not None
+                and season_sort_fn is not series_sort_key
+                and getattr(season_sort_fn, "__name__", "") != "_season_sort_key"
+            ):
+                all_docs.sort(key=season_sort_fn)
+            else:
+                all_docs = sort_search_results(all_docs, sort_by=sort_by)
         elif sort_by == "size":
             all_docs.sort(key=lambda d: d.get("file_size", 0), reverse=True)
         elif sort_by == "size_asc":
             all_docs.sort(key=lambda d: d.get("file_size", 0))
-        elif sort_by == "season":
-            if season_sort_fn is None:
-                from Lootere.utils.smart_search_engine import series_sort_key
-                sort_key_fn = series_sort_key
-            else:
-                sort_key_fn = season_sort_fn
-            all_docs.sort(key=sort_key_fn)
 
         # Slice current page after global sorting
         page_results = all_docs[offset : offset + max_results]
-        effective_total = len(all_docs) if sort_by == "season" else max(total_matched, len(all_docs))
+        effective_total = len(all_docs) if sort_by in _global_sort_modes else max(total_matched, len(all_docs))
         next_offset = offset + max_results
         if next_offset >= effective_total:
             next_offset = ""
@@ -657,17 +677,35 @@ class MultiMongoDBManager:
         clean_display_fn: Optional[Any] = None,
         season_sort_fn: Optional[Any] = None,
     ) -> Tuple[List[MultiDBMediaDocument], Union[int, str], int]:
-        """Query a single node with global episode sorting before pagination."""
+        """Query a single node with global release-year and episode sorting before pagination."""
+        _global_sort_modes = {
+            "season",
+            "latest",
+            "year_desc",
+            "release_desc",
+            "oldest",
+            "year_asc",
+            "release_asc",
+            "title",
+            "a_z",
+            "title_asc",
+            "az",
+            "z_a",
+            "title_desc",
+            "za",
+        }
         try:
             total_results = await node.collection.count_documents(mongo_filter)
             if total_results <= 0:
                 return [], "", 0
             cursor = node.collection.find(mongo_filter)
-            if sort_by == "season":
+            if sort_by in _global_sort_modes:
                 raw_docs = await cursor.to_list(length=total_results)
                 docs = [MultiDBMediaDocument(d) for d in raw_docs]
                 for file in docs:
                     name = file.get("file_name", "")
+                    if name:
+                        file.setdefault("_raw_file_name", name)
                     if banned_words:
                         for banned_word in banned_words:
                             pattern = re.compile(re.escape(banned_word), re.IGNORECASE)
@@ -675,12 +713,15 @@ class MultiMongoDBManager:
                     if clean_display_fn:
                         name = clean_display_fn(name)
                     file["file_name"] = name
-                if season_sort_fn is None:
-                    from Lootere.utils.smart_search_engine import series_sort_key
-                    sort_key_fn = series_sort_key
+                from Lootere.utils.smart_search_engine import series_sort_key, sort_search_results
+                if (
+                    season_sort_fn is not None
+                    and season_sort_fn is not series_sort_key
+                    and getattr(season_sort_fn, "__name__", "") != "_season_sort_key"
+                ):
+                    docs.sort(key=season_sort_fn)
                 else:
-                    sort_key_fn = season_sort_fn
-                docs.sort(key=sort_key_fn)
+                    docs = sort_search_results(docs, sort_by=sort_by)
                 total_results = len(docs)
                 page_docs = docs[offset : offset + max_results]
             else:
@@ -692,6 +733,8 @@ class MultiMongoDBManager:
                 page_docs = [MultiDBMediaDocument(d) for d in raw_docs]
                 for file in page_docs:
                     name = file.get("file_name", "")
+                    if name:
+                        file.setdefault("_raw_file_name", name)
                     if banned_words:
                         for banned_word in banned_words:
                             pattern = re.compile(re.escape(banned_word), re.IGNORECASE)

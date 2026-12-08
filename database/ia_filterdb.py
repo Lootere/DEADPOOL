@@ -127,10 +127,35 @@ def _clean_display_file_name(file_name):
 
 
 def _season_sort_key(file_or_name):
-    """Shared numeric season-wise & episode-wise sort key (accepts a file doc or filename)."""
+    """Shared release-year + numeric season/episode sort key (accepts a file doc or filename)."""
     from Lootere.utils.smart_search_engine import series_sort_key
 
     return series_sort_key(file_or_name)
+
+
+def _global_sort_search_files(files, sort_by="season"):
+    """Globally sort matched search documents using the shared release-year & episode sorting engine."""
+    from Lootere.utils.smart_search_engine import sort_search_results
+
+    return sort_search_results(files, sort_by=sort_by)
+
+
+def _preserve_raw_file_name(file_obj):
+    """Record original file_name on `_raw_file_name` before display-name cleaning."""
+    try:
+        raw_val = (
+            file_obj.get("file_name")
+            if isinstance(file_obj, Mapping)
+            else getattr(file_obj, "file_name", None)
+        )
+        if not raw_val:
+            return
+        if isinstance(file_obj, dict):
+            file_obj.setdefault("_raw_file_name", raw_val)
+        else:
+            setattr(file_obj, "_raw_file_name", raw_val)
+    except Exception:
+        pass
 
 
 def _clean_search_file_name(file_name, banned_words):
@@ -204,7 +229,7 @@ def _filter_term_pattern(filter_name, value):
             "tel": ("tel", "telugu"),
             "kan": ("kan", "kannada"),
             "mal": ("mal", "malayalam"),
-            "guj": ("guj", "gujarati"),
+            "guj": ("gujarati", "guj"),
             "mar": ("mar", "marathi"),
             "pun": ("pun", "punjabi"),
             "multi": ("multi audio", "multiaudio"),
@@ -239,7 +264,7 @@ def _filter_term_pattern(filter_name, value):
     if filter_name == "episode":
         return token_start + _search_term_pattern(value) + token_end
 
-    if filter_name == "year" and re.fullmatch(r"(?:19[5-9]\d|20[0-2]\d|2030)", value):
+    if filter_name == "year" and re.fullmatch(r"(?:19\d{2}|20[0-2]\d|2030)", value):
         return rf"(?<!\d){re.escape(value)}(?!\d)"
 
     raise ValueError(f"Unsupported search filter: {filter_name}")
@@ -561,6 +586,24 @@ async def save_file(media):
 
 
 
+_GLOBAL_RELEASE_SORT_MODES = frozenset({
+    "season",
+    "latest",
+    "year_desc",
+    "release_desc",
+    "oldest",
+    "year_asc",
+    "release_asc",
+    "title",
+    "a_z",
+    "title_asc",
+    "az",
+    "z_a",
+    "title_desc",
+    "za",
+})
+
+
 async def get_search_results(
     chat_id,
     query,
@@ -574,8 +617,20 @@ async def get_search_results(
     """For given query return (results, next_offset)"""
     sort_fields = {
         "season": ("$natural", -1),
+        "latest": ("$natural", -1),
+        "year_desc": ("$natural", -1),
+        "release_desc": ("$natural", -1),
+        "oldest": ("$natural", -1),
+        "year_asc": ("$natural", -1),
+        "release_asc": ("$natural", -1),
         "recent": ("$natural", -1),
         "title": ("file_name", 1),
+        "a_z": ("file_name", 1),
+        "title_asc": ("file_name", 1),
+        "az": ("file_name", 1),
+        "z_a": ("file_name", -1),
+        "title_desc": ("file_name", -1),
+        "za": ("file_name", -1),
         "size": ("file_size", -1),
         "size_asc": ("file_size", 1),
         "quality": None,
@@ -652,7 +707,7 @@ async def get_search_results(
                 max_results=max_results,
                 banned_words=banned_words,
                 clean_display_fn=_clean_display_file_name,
-                season_sort_fn=_season_sort_key if sort_by == "season" else None,
+                season_sort_fn=_season_sort_key if sort_by in _GLOBAL_RELEASE_SORT_MODES else None,
             )
             search_results = (files, next_offset, total_results)
             _cache_search_results(cache_key, search_results)
@@ -672,7 +727,7 @@ async def get_search_results(
         if next_offset >= total_results:
             next_offset = ''
 
-        if sort_by == "season":
+        if sort_by in _GLOBAL_RELEASE_SORT_MODES:
             operation = "retrieving and globally sorting results"
             full_cache_key = _search_results_cache_key(
                 query, file_type, "__all__", 0, sort_by, filters
@@ -685,10 +740,11 @@ async def get_search_results(
                 else:
                     all_files = []
                 for file in all_files:
+                    _preserve_raw_file_name(file)
                     file['file_name'] = _clean_search_file_name(
                         file['file_name'], banned_words
                     )
-                all_files.sort(key=_season_sort_key)
+                all_files = _global_sort_search_files(all_files, sort_by=sort_by)
                 if len(all_files) <= 5000:
                     _cache_search_results(full_cache_key, all_files)
             total_results = len(all_files)
@@ -758,6 +814,7 @@ async def get_search_results(
                 max_results,
             )
             for file in files:
+                _preserve_raw_file_name(file)
                 file['file_name'] = _clean_search_file_name(
                     file['file_name'], banned_words
                 )
@@ -815,8 +872,9 @@ async def get_bad_files(query, file_type=None, filter=False):
     # Get list of files
     files = await cursor.to_list(length=total_results)
     for file in files:
+        _preserve_raw_file_name(file)
         file['file_name'] = _clean_display_file_name(file['file_name'])
-    files.sort(key=_season_sort_key)
+    files = _global_sort_search_files(files, sort_by="season")
 
     return files, total_results
 

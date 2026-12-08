@@ -5,7 +5,9 @@
   "description": "RKMOVIESZIP Telegram Filter Bot with Multi-MongoDB Storage Manager and Premium Hub",
   "scripts": {
     "dev": "python3 -u app.py",
-    "start": "python3 -u app.py"
+    "start": "python3 -u app.py",
+    "build": "python3 -m py_compile app.py",
+    "lint": "python3 -m py_compile app.py"
   },
   "dependencies": {}
 }

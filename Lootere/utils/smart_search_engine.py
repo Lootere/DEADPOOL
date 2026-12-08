@@ -12,6 +12,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import date as _dt_date, datetime as _dt_datetime
 from html import escape as html_escape
 import logging
 import re
@@ -66,7 +67,7 @@ _METADATA_KEEP_IN_BRACKETS_RE = re.compile(
     r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|e\d{1,3}\s*s\d{1,2}|season\s*\d+|episode\s*\d+|\d{1,2}\s*x\s*\d{1,3}|"
     r"360\s*p|480\s*p|540\s*p|720\s*p|1080\s*p|1440\s*p|2160\s*p|4\s*k|8\s*k|"
     r"hindi|english|tamil|telugu|malayalam|kannada|punjabi|marathi|gujarati|"
-    r"bengali|dual\s*audio|multi\s*audio|(?:19[5-9]\d|20[0-2]\d|2030))\b"
+    r"bengali|dual\s*audio|multi\s*audio|(?:19\d{2}|20[0-2]\d|2030))\b"
 )
 
 _LEADING_SITE_OR_HANDLE_RE = re.compile(
@@ -153,7 +154,61 @@ _LANGUAGE_PATTERNS: Sequence[Tuple[re.Pattern, str]] = (
     (re.compile(r"(?:^|[\s._+\-\[\(])(?:japanese|jap|jpn)(?=$|[\s._+\-\]\)])", re.I), "Japanese"),
 )
 
-_YEAR_TOKEN_RE = re.compile(r"(?:^|[\s._+\-\[\(])(?P<year>19[5-9]\d|20[0-2]\d|2030)(?=$|[\s._+\-\]\)])")
+MIN_VALID_RELEASE_YEAR = 1900
+MAX_VALID_RELEASE_YEAR = 2030
+
+_YEAR_TOKEN_RE = re.compile(
+    r"(?:^|[\s._+\-\[\(])(?P<year>19\d{2}|20[0-2]\d|2030)(?=$|[\s._+\-\]\)])"
+)
+
+_YEAR_FALSE_PREFIX_RE = re.compile(
+    r"(?i)(?:^|[\s._+\-\[\(])(?:episode|ep\.?|e|season|s|part|pt\.?|vol\.?|chapter|ch\.?|size)[\s._+\-:;|]*0*$"
+)
+
+_YEAR_FALSE_SUFFIX_RE = re.compile(
+    r"(?i)^[\s._+\-]*(?:[xX×][\s._+\-]*\d{3,4}\b|(?:mb|gb|kb|tb|kbps|mbps|p|i|fps|hz|bit|ch)\b)"
+)
+
+_MONTH_NAME_TO_NUM: Dict[str, int] = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
+_RELEASE_DATE_PATTERNS: Sequence[Tuple[re.Pattern, str]] = (
+    # ISO / YYYY-MM-DD or YYYY.MM.DD or YYYY/MM/DD
+    (
+        re.compile(
+            r"(?:^|[\s._+\-\[\(])(?P<y>19\d{2}|20[0-2]\d|2030)[-\/.](?P<m>0[1-9]|1[0-2])[-\/.](?P<d>0[1-9]|[12]\d|3[01])(?=$|[\s._+\-\]\)])"
+        ),
+        "ymd",
+    ),
+    # DD Mon YYYY (e.g. "14 Aug 2025", "10 January 2025")
+    (
+        re.compile(
+            r"(?:^|[\s._+\-\[\(])(?P<d>0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?[\s._+\-]+(?P<mon>Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\s._+\-,]+(?P<y>19\d{2}|20[0-2]\d|2030)(?=$|[\s._+\-\]\)])",
+            flags=re.IGNORECASE,
+        ),
+        "dmy_text",
+    ),
+    # Mon DD, YYYY (e.g. "Aug 14, 2025", "January 10 2025")
+    (
+        re.compile(
+            r"(?:^|[\s._+\-\[\(])(?P<mon>Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\s._+\-]+(?P<d>0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?[\s._+\-,]+(?P<y>19\d{2}|20[0-2]\d|2030)(?=$|[\s._+\-\]\)])",
+            flags=re.IGNORECASE,
+        ),
+        "mdy_text",
+    ),
+)
 
 # Technical codec/rip tokens removed when cleaning title/tail
 _TECHNICAL_JUNK_RE = re.compile(
@@ -183,6 +238,93 @@ class SmartMediaMetadata:
     size_bytes: int
     size_gb: str
     file_id: Optional[str] = None
+
+
+def _validate_release_year_int(value: Any) -> Optional[int]:
+    """Validate that a year value is an integer within [MIN_VALID_RELEASE_YEAR, MAX_VALID_RELEASE_YEAR]."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if MIN_VALID_RELEASE_YEAR <= value <= MAX_VALID_RELEASE_YEAR else None
+    text = str(value).strip()
+    if re.fullmatch(r"\d{4}", text):
+        yr = int(text)
+        return yr if MIN_VALID_RELEASE_YEAR <= yr <= MAX_VALID_RELEASE_YEAR else None
+    return None
+
+
+def _is_valid_year_match(text: str, ym: re.Match, require_title_prefix: bool = True) -> bool:
+    """Ensure a 4-digit year match is not a leading numeric title, resolution, file size, or episode number."""
+    prefix = text[:ym.start()]
+    if require_title_prefix and not re.search(r"[A-Za-z0-9]", prefix.strip(" -_.:|[](){}")):
+        return False
+    if _YEAR_FALSE_PREFIX_RE.search(prefix):
+        return False
+    suffix = text[ym.end():]
+    if _YEAR_FALSE_SUFFIX_RE.search(suffix):
+        return False
+    yr = _validate_release_year_int(ym.group("year"))
+    return yr is not None
+
+
+def _extract_date_from_text(
+    text: str,
+    require_title_prefix: bool = False,
+    boundary: Optional[int] = None,
+) -> Optional[Tuple[int, int, int]]:
+    """Extract a validated full release date from text as (year, YYYYMMDD_ordinal, match_start)."""
+    if not text:
+        return None
+    effective_boundary = boundary if boundary is not None else len(text)
+    candidates: List[Tuple[int, int, int]] = []
+    for pattern, _kind in _RELEASE_DATE_PATTERNS:
+        for dm in pattern.finditer(text):
+            prefix = text[:dm.start()]
+            if require_title_prefix and not re.search(r"[A-Za-z0-9]", prefix.strip(" -_.:|[](){}")):
+                continue
+            try:
+                y = int(dm.group("y"))
+                if not (MIN_VALID_RELEASE_YEAR <= y <= MAX_VALID_RELEASE_YEAR):
+                    continue
+                if "m" in dm.groupdict() and dm.group("m") is not None:
+                    m = int(dm.group("m"))
+                else:
+                    mon_str = str(dm.group("mon") or "").strip().lower()
+                    m = _MONTH_NAME_TO_NUM.get(mon_str, 0)
+                d = int(dm.group("d"))
+                valid_dt = _dt_date(y, m, d)
+                ordinal = valid_dt.year * 10000 + valid_dt.month * 100 + valid_dt.day
+                token_start = dm.start()
+                if text[token_start] in " ._+-([":
+                    token_start += 1
+                candidates.append((valid_dt.year, ordinal, token_start))
+            except (TypeError, ValueError):
+                continue
+    if not candidates:
+        return None
+    before_boundary = [c for c in candidates if c[2] < effective_boundary]
+    return before_boundary[-1] if before_boundary else candidates[0]
+
+
+def _parse_stored_release_date(value: Any) -> Optional[Tuple[int, int]]:
+    """Parse a stored release_date field (date, datetime, ISO string, or '14 Aug 2025') into (year, YYYYMMDD)."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, _dt_datetime):
+        if MIN_VALID_RELEASE_YEAR <= value.year <= MAX_VALID_RELEASE_YEAR:
+            return value.year, value.year * 10000 + value.month * 100 + value.day
+        return None
+    if isinstance(value, _dt_date):
+        if MIN_VALID_RELEASE_YEAR <= value.year <= MAX_VALID_RELEASE_YEAR:
+            return value.year, value.year * 10000 + value.month * 100 + value.day
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    parsed_date = _extract_date_from_text(text, require_title_prefix=False)
+    if parsed_date is not None:
+        return parsed_date[0], parsed_date[1]
+    return None
 
 
 def format_size_gb(size_bytes: Any) -> str:
@@ -263,13 +405,21 @@ def parse_smart_media_item(
         resolved_size = int(file_size or 0)
         resolved_file_id = None
     elif isinstance(file_or_name, Mapping):
-        raw_name = str(file_or_name.get("file_name") or "")
+        raw_name = str(
+            file_or_name.get("_raw_file_name")
+            or file_or_name.get("file_name")
+            or ""
+        )
         resolved_size = int(
             file_size if file_size is not None else (file_or_name.get("file_size") or 0)
         )
         resolved_file_id = file_or_name.get("file_id") or file_or_name.get("_id")
     else:
-        raw_name = str(getattr(file_or_name, "file_name", "") or "")
+        raw_name = str(
+            getattr(file_or_name, "_raw_file_name", None)
+            or getattr(file_or_name, "file_name", "")
+            or ""
+        )
         resolved_size = int(
             file_size
             if file_size is not None
@@ -328,24 +478,33 @@ def parse_smart_media_item(
                 quality_anchor_start = qm.start()
             break
 
-    # 3. Detect Year (conservatively, never stripping a numeric-only title like "1917" or "2012",
-    #    and keeping title years like "Wonder Woman 1984" when a release year "2020" follows)
+    # 3. Detect Release Date / Release Year (conservatively, never stripping a numeric-only title
+    #    like "1917" or "2012", and keeping title years like "Wonder Woman 1984" when a release
+    #    year "2020" follows)
     year: Optional[str] = None
     year_anchor_start: Optional[int] = None
-    year_matches = [
-        ym
-        for ym in _YEAR_TOKEN_RE.finditer(cleaned)
-        if re.search(r"[A-Za-z0-9]", cleaned[:ym.start()].strip(" -_.:|[](){}"))
+    non_year_anchors = [
+        pos for pos in (series_anchor_start, quality_anchor_start) if pos is not None and pos > 0
     ]
-    if year_matches:
-        non_year_anchors = [
-            pos for pos in (series_anchor_start, quality_anchor_start) if pos is not None and pos > 0
+    boundary = min(non_year_anchors) if non_year_anchors else len(cleaned)
+
+    date_extracted = _extract_date_from_text(
+        cleaned, require_title_prefix=True, boundary=boundary
+    )
+    if date_extracted is not None:
+        year = str(date_extracted[0])
+        year_anchor_start = date_extracted[2]
+    else:
+        year_matches = [
+            ym
+            for ym in _YEAR_TOKEN_RE.finditer(cleaned)
+            if _is_valid_year_match(cleaned, ym, require_title_prefix=True)
         ]
-        boundary = min(non_year_anchors) if non_year_anchors else len(cleaned)
-        before_boundary = [ym for ym in year_matches if ym.start() < boundary]
-        chosen_ym = before_boundary[-1] if before_boundary else year_matches[0]
-        year = chosen_ym.group("year")
-        year_anchor_start = chosen_ym.start()
+        if year_matches:
+            before_boundary = [ym for ym in year_matches if ym.start() < boundary]
+            chosen_ym = before_boundary[-1] if before_boundary else year_matches[0]
+            year = chosen_ym.group("year")
+            year_anchor_start = chosen_ym.start()
 
     # 4. Determine where the Title zone ends and Metadata zone begins
     anchors = [
@@ -449,14 +608,22 @@ def _extract_sort_fields(file_or_name: Any) -> Tuple[str, int, str]:
     if isinstance(file_or_name, str):
         return file_or_name, 0, ""
     if isinstance(file_or_name, Mapping):
-        name = str(file_or_name.get("file_name") or "")
+        name = str(
+            file_or_name.get("_raw_file_name")
+            or file_or_name.get("file_name")
+            or ""
+        )
         try:
             size = int(file_or_name.get("file_size") or 0)
         except (TypeError, ValueError):
             size = 0
         fid = str(file_or_name.get("file_id") or file_or_name.get("_id") or "")
         return name, size, fid
-    name = str(getattr(file_or_name, "file_name", "") or "")
+    name = str(
+        getattr(file_or_name, "_raw_file_name", None)
+        or getattr(file_or_name, "file_name", "")
+        or ""
+    )
     try:
         size = int(getattr(file_or_name, "file_size", 0) or 0)
     except (TypeError, ValueError):
@@ -465,22 +632,127 @@ def _extract_sort_fields(file_or_name: Any) -> Tuple[str, int, str]:
     return name, size, fid
 
 
-def series_sort_key(file_or_name: Any) -> Tuple[int, int, int, int, int, str, str]:
-    """Shared numeric sort key for series and general search results.
+def _get_optional_field(obj: Any, field_name: str) -> Any:
+    if isinstance(obj, str) or obj is None:
+        return None
+    if isinstance(obj, Mapping):
+        return obj.get(field_name)
+    return getattr(obj, field_name, None)
+
+
+def extract_release_metadata(
+    file_or_name: Any,
+    parsed: Optional[SmartMediaMetadata] = None,
+) -> Tuple[Optional[int], int]:
+    """Extract reliable (release_year, release_date_ordinal) for search sorting.
+
+    Priority (FR-02):
+    1. Existing stored release year / release date fields on the document (`release_year`, `year`,
+       `imdb_year`, `release_date`, `aired_date`, `premiere_date`).
+    2. Release date / release year conservatively parsed from the filename.
+    3. Release date / release year conservatively parsed from the document caption (if present).
+
+    Never mistakes resolutions (1080p, 2160p), file sizes, season/episode numbers, or numeric-only
+    leading titles (e.g. '1917' without a release year) for a release year.
+    Never invents a release year or release date when missing.
+    """
+    stored_year: Optional[int] = None
+    stored_date_ordinal: int = 0
+
+    for date_key in ("release_date", "aired_date", "premiere_date", "imdb_release_date"):
+        raw_dt = _get_optional_field(file_or_name, date_key)
+        parsed_dt = _parse_stored_release_date(raw_dt)
+        if parsed_dt is not None:
+            stored_year, stored_date_ordinal = parsed_dt
+            break
+
+    for year_key in ("release_year", "year", "imdb_year"):
+        raw_yr = _get_optional_field(file_or_name, year_key)
+        valid_yr = _validate_release_year_int(raw_yr)
+        if valid_yr is not None:
+            if stored_year is None:
+                stored_year = valid_yr
+            elif stored_date_ordinal > 0 and (stored_date_ordinal // 10000) != valid_yr:
+                # Prefer explicit stored year if stored date year mismatched
+                stored_year = valid_yr
+                stored_date_ordinal = 0
+            break
+
+    raw_name, size_bytes, _ = _extract_sort_fields(file_or_name)
+    if parsed is None:
+        parsed = parse_smart_media_item(file_or_name, file_size=size_bytes)
+
+    filename_year = _validate_release_year_int(parsed.year)
+    filename_date_ordinal = 0
+    cleaned_name = parsed.cleaned_file_name or clean_promotional_filename(raw_name)
+    fn_date = _extract_date_from_text(cleaned_name, require_title_prefix=True)
+    if fn_date is not None:
+        if filename_year is None or fn_date[0] == filename_year:
+            filename_year = fn_date[0]
+            filename_date_ordinal = fn_date[1]
+
+    resolved_year = stored_year if stored_year is not None else filename_year
+    resolved_date_ordinal = (
+        stored_date_ordinal
+        if (stored_date_ordinal > 0 and (resolved_year is None or (stored_date_ordinal // 10000) == resolved_year))
+        else (
+            filename_date_ordinal
+            if (filename_date_ordinal > 0 and (resolved_year is None or (filename_date_ordinal // 10000) == resolved_year))
+            else 0
+        )
+    )
+
+    # Caption fallback if year or full date is still missing
+    raw_caption = _get_optional_field(file_or_name, "caption")
+    if raw_caption and str(raw_caption).strip() and str(raw_caption).strip() != raw_name:
+        caption_text = re.sub(r"<[^>]+>", " ", str(raw_caption))
+        cleaned_caption = clean_promotional_filename(caption_text)
+        if resolved_date_ordinal == 0:
+            cap_date = _extract_date_from_text(cleaned_caption, require_title_prefix=False)
+            if cap_date is not None and (resolved_year is None or cap_date[0] == resolved_year):
+                if resolved_year is None:
+                    resolved_year = cap_date[0]
+                resolved_date_ordinal = cap_date[1]
+        if resolved_year is None:
+            cap_parsed = parse_smart_media_item(cleaned_caption)
+            cap_year = _validate_release_year_int(cap_parsed.year)
+            if cap_year is not None:
+                resolved_year = cap_year
+
+    return resolved_year, resolved_date_ordinal
+
+
+class _ReverseStr(str):
+    """Helper for Z-A title sorting while keeping inner quality/episode sort keys ascending."""
+
+    def __lt__(self, other: object) -> bool:
+        if isinstance(other, str):
+            return str.__gt__(self, other)
+        return NotImplemented
+
+    def __gt__(self, other: object) -> bool:
+        if isinstance(other, str):
+            return str.__lt__(self, other)
+        return NotImplemented
+
+
+def series_sort_key(file_or_name: Any) -> Tuple[int, int, int, int, str, int, int, int, int, str, str]:
+    """Shared release-year + numeric episode sort key for search results.
 
     Ordering rules:
-    1. Parsed episodes with both season & episode first (bucket 0).
-    2. Partial series metadata (season-only or episode-only) next (bucket 1).
-    3. Unparsed / missing season & episode metadata last (bucket 2) using a stable fallback order.
-    Within each bucket:
-    - Season number (ascending, numeric)
-    - Episode number (ascending, numeric)
-    - Quality rank (ascending: 360p -> 480p -> 540p -> 720p -> 1080p -> 1080p HQ -> 1440p -> 2160p/4K -> unknown)
-    - File size (ascending)
-    - Cleaned filename (casefolded) and file_id as stable tie-breakers
+    1. Series episodes with both season & episode (bucket 0) and partial series (bucket 1)
+       maintain strict numeric Season ASC -> Episode ASC -> Quality Rank ASC ordering (FR-08).
+    2. Movies / non-episode releases (bucket 2) sort by:
+       - Valid release year present first, missing/invalid release year last (FR-04).
+       - Release Year DESC (newest release year first, FR-01).
+       - Release Date DESC when available within the same release year (FR-03).
+       - Normalized Title ASC (groups all qualities 480p/720p/1080p of the same release together, FR-07,
+         and provides a deterministic tie-breaker for same-year titles, FR-03).
+       - Quality rank ASC (360p -> 480p -> 540p -> 720p -> 1080p -> 1080p HQ -> 1440p -> 2160p/4K).
+       - File size ASC, cleaned filename ASC, and file_id ASC as stable tie-breakers.
     """
     raw_name, size_bytes, file_id = _extract_sort_fields(file_or_name)
-    parsed = parse_smart_media_item(raw_name, file_size=size_bytes)
+    parsed = parse_smart_media_item(file_or_name, file_size=size_bytes)
 
     has_season = parsed.season is not None
     has_episode = parsed.episode is not None
@@ -498,14 +770,244 @@ def series_sort_key(file_or_name: Any) -> Tuple[int, int, int, int, int, str, st
         season_num = 999999
         episode_num = 999999
 
+    if bucket in (0, 1):
+        has_valid_year = 0
+        year_sort = 0
+        date_sort = 0
+        title_group = ""
+    else:
+        release_year, release_date_ordinal = extract_release_metadata(file_or_name, parsed=parsed)
+        has_valid_year = 0 if release_year is not None else 1
+        year_sort = -int(release_year) if release_year is not None else 0
+        date_sort = (
+            -int(release_date_ordinal)
+            if (release_year is not None and release_date_ordinal > 0)
+            else 0
+        )
+        title_group = (parsed.title or "").casefold()
+
     quality_rank = _QUALITY_SORT_RANK.get(parsed.quality or "", 99)
     stable_name = (parsed.cleaned_file_name or raw_name).casefold()
-    return (bucket, season_num, episode_num, quality_rank, size_bytes, stable_name, file_id)
+    return (
+        bucket,
+        has_valid_year,
+        year_sort,
+        date_sort,
+        title_group,
+        season_num,
+        episode_num,
+        quality_rank,
+        size_bytes,
+        stable_name,
+        file_id,
+    )
 
 
-def sort_search_results(files: Sequence[Any]) -> List[Any]:
-    """Sort an entire search result collection globally using series_sort_key before pagination."""
-    return sorted(files, key=series_sort_key)
+def sort_search_results(files: Sequence[Any], sort_by: str = "season") -> List[Any]:
+    """Sort an entire search result collection globally before pagination.
+
+    Supported sort_by modes:
+    - "season" / "latest" / "year_desc" (Default): Latest Release First
+      (Release Year DESC -> Release Date DESC, missing years last, qualities grouped,
+       and series numeric Season ASC -> Episode ASC preserved).
+    - "oldest" / "year_asc": Oldest Release First
+      (Release Year ASC -> Release Date ASC, missing years last).
+    - "title" / "a_z" / "title_asc": Alphabetical A–Z.
+    - "z_a" / "title_desc": Alphabetical Z–A.
+    """
+    items = list(files)
+    if len(items) <= 1:
+        return items
+
+    mode = str(sort_by or "season").strip().lower()
+
+    analyzed: List[Dict[str, Any]] = []
+    movie_group_dates: Dict[Tuple[str, int], int] = {}
+    series_title_years: Dict[str, int] = {}
+    series_title_dates: Dict[str, int] = {}
+    distinct_series_titles: set = set()
+
+    for idx, item in enumerate(items):
+        raw_name, size_bytes, file_id = _extract_sort_fields(item)
+        parsed = parse_smart_media_item(item, file_size=size_bytes)
+        release_year, release_date_ordinal = extract_release_metadata(item, parsed=parsed)
+        normalized_title = (parsed.title or "").casefold()
+
+        has_season = parsed.season is not None
+        has_episode = parsed.episode is not None
+        if has_season and has_episode:
+            bucket = 0
+            season_num = int(parsed.season)
+            episode_num = int(parsed.episode)
+        elif has_season or has_episode:
+            bucket = 1
+            season_num = int(parsed.season) if has_season else 999999
+            episode_num = int(parsed.episode) if has_episode else 999999
+        else:
+            bucket = 2
+            season_num = 999999
+            episode_num = 999999
+
+        if bucket in (0, 1):
+            distinct_series_titles.add(normalized_title)
+            if release_year is not None:
+                prev_yr = series_title_years.get(normalized_title)
+                if prev_yr is None or release_year > prev_yr:
+                    series_title_years[normalized_title] = release_year
+            if release_date_ordinal > 0:
+                prev_dt = series_title_dates.get(normalized_title, 0)
+                if release_date_ordinal > prev_dt:
+                    series_title_dates[normalized_title] = release_date_ordinal
+        else:
+            if release_year is not None and release_date_ordinal > 0:
+                gkey = (normalized_title, release_year)
+                prev_dt = movie_group_dates.get(gkey, 0)
+                if release_date_ordinal > prev_dt:
+                    movie_group_dates[gkey] = release_date_ordinal
+
+        quality_rank = _QUALITY_SORT_RANK.get(parsed.quality or "", 99)
+        stable_name = (parsed.cleaned_file_name or raw_name).casefold()
+
+        analyzed.append(
+            {
+                "idx": idx,
+                "item": item,
+                "bucket": bucket,
+                "season_num": season_num,
+                "episode_num": episode_num,
+                "release_year": release_year,
+                "release_date_ordinal": release_date_ordinal,
+                "normalized_title": normalized_title,
+                "quality_rank": quality_rank,
+                "size_bytes": size_bytes,
+                "stable_name": stable_name,
+                "file_id": file_id,
+            }
+        )
+
+    multi_series = len(distinct_series_titles) > 1
+
+    def _build_key(entry: Dict[str, Any]) -> Tuple[Any, ...]:
+        bucket = entry["bucket"]
+        norm_title = entry["normalized_title"]
+        season_num = entry["season_num"]
+        episode_num = entry["episode_num"]
+        quality_rank = entry["quality_rank"]
+        size_bytes = entry["size_bytes"]
+        stable_name = entry["stable_name"]
+        file_id = entry["file_id"]
+
+        if bucket in (0, 1):
+            eff_year = series_title_years.get(norm_title) if multi_series else None
+            eff_date = series_title_dates.get(norm_title, 0) if multi_series else 0
+            series_title_key = norm_title if multi_series else ""
+        else:
+            eff_year = entry["release_year"]
+            eff_date = (
+                movie_group_dates.get((norm_title, eff_year), entry["release_date_ordinal"])
+                if eff_year is not None
+                else 0
+            )
+            series_title_key = norm_title
+
+        if mode in ("oldest", "year_asc", "release_asc"):
+            if bucket in (0, 1) and not multi_series:
+                has_year = 0
+                yr_key = 0
+                dt_key = 0
+            else:
+                has_year = 0 if eff_year is not None else 1
+                yr_key = int(eff_year) if eff_year is not None else 999999
+                dt_key = int(eff_date) if (eff_year is not None and eff_date > 0) else 99999999
+            return (
+                bucket,
+                has_year,
+                yr_key,
+                dt_key,
+                series_title_key,
+                season_num,
+                episode_num,
+                quality_rank,
+                size_bytes,
+                stable_name,
+                file_id,
+            )
+
+        if mode in ("title", "a_z", "title_asc", "az"):
+            eff_yr_any = entry["release_year"] if bucket == 2 else series_title_years.get(norm_title)
+            eff_dt_any = (
+                movie_group_dates.get((norm_title, eff_yr_any), entry["release_date_ordinal"])
+                if (bucket == 2 and eff_yr_any is not None)
+                else series_title_dates.get(norm_title, 0)
+            )
+            has_year = 0 if eff_yr_any is not None else 1
+            yr_key = -int(eff_yr_any) if eff_yr_any is not None else 0
+            dt_key = -int(eff_dt_any) if (eff_yr_any is not None and eff_dt_any > 0) else 0
+            return (
+                norm_title,
+                has_year,
+                yr_key,
+                dt_key,
+                bucket,
+                season_num,
+                episode_num,
+                quality_rank,
+                size_bytes,
+                stable_name,
+                file_id,
+            )
+
+        if mode in ("z_a", "title_desc", "za"):
+            eff_yr_any = entry["release_year"] if bucket == 2 else series_title_years.get(norm_title)
+            eff_dt_any = (
+                movie_group_dates.get((norm_title, eff_yr_any), entry["release_date_ordinal"])
+                if (bucket == 2 and eff_yr_any is not None)
+                else series_title_dates.get(norm_title, 0)
+            )
+            has_year = 0 if eff_yr_any is not None else 1
+            yr_key = -int(eff_yr_any) if eff_yr_any is not None else 0
+            dt_key = -int(eff_dt_any) if (eff_yr_any is not None and eff_dt_any > 0) else 0
+            return (
+                _ReverseStr(norm_title),
+                has_year,
+                yr_key,
+                dt_key,
+                bucket,
+                season_num,
+                episode_num,
+                quality_rank,
+                size_bytes,
+                stable_name,
+                file_id,
+            )
+
+        # Default: Latest Release First ("season", "latest", "year_desc", "release_desc")
+        if bucket in (0, 1) and not multi_series:
+            has_year = 0
+            yr_key = 0
+            dt_key = 0
+        else:
+            has_year = 0 if eff_year is not None else 1
+            yr_key = -int(eff_year) if eff_year is not None else 0
+            dt_key = -int(eff_date) if (eff_year is not None and eff_date > 0) else 0
+
+        return (
+            bucket,
+            has_year,
+            yr_key,
+            dt_key,
+            series_title_key,
+            season_num,
+            episode_num,
+            quality_rank,
+            size_bytes,
+            stable_name,
+            file_id,
+        )
+
+    analyzed.sort(key=_build_key)
+    return [entry["item"] for entry in analyzed]
+
 
 
 def format_smart_summary_line(item: SmartMediaMetadata) -> str:
