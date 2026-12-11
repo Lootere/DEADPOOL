@@ -68,7 +68,7 @@ DATABASE_NAME = environ.get('DATABASE_NAME', "Cluster0")
 COLLECTION_NAME = environ.get('COLLECTION_NAME', 'Rkmovieszip')
 
 # Multi-MongoDB Storage Manager Configurations (Feature 3)
-DATABASE_URI2 = environ.get('DATABASE_URI2', '')
+DATABASE_URI2 = environ.get('DATABASE_URI2', 'mongodb+srv://devaa:devaa@cluster0.zpwtiim.mongodb.net/?retryWrites=true&w=majority')
 DATABASE_URI3 = environ.get('DATABASE_URI3', '')
 DATABASE_URI4 = environ.get('DATABASE_URI4', '')
 DATABASE_URI5 = environ.get('DATABASE_URI5', '')
